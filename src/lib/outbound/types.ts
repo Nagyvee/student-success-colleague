@@ -183,6 +183,8 @@ export interface RunState {
   doing: string;
   lastError: string;
   lastErrorAt: number;
+  /** What the last search for names came to, in words (why nothing new was found, when it was not). */
+  lastFind?: string;
   lastSendAt: number;
   /** The mailbox refused: nothing is sent before this. */
   pausedUntil?: number;

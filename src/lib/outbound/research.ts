@@ -4,7 +4,7 @@ import { parseCsv } from '@/lib/lms/sheet';
 import { ask, jsonOf, type Answer } from './ask';
 import { around, readPage, readSite } from './pages';
 import { generalAddress, REJECT_REASONS, type Candidate, type Company, type Fact, type IdealCompany, type OutboundSettings } from './types';
-import { blankCompany, blockedReason, companies, domainOf, httpLink, ideals, nameKey, nid, saveIdeals, saveSettings, theirOwnSite, told } from './store';
+import { avoidList, blankCompany, blockedReason, companies, domainOf, httpLink, ideals, nameKey, nid, runState, saveIdeals, saveRun, saveSettings, theirOwnSite, told } from './store';
 
 /* Finding companies that look like our ideal ones.
  *
@@ -149,22 +149,29 @@ const FITS = 'where a page shows one of the signs, in about the last year, each 
 /** Companies we do not know yet: a short search, and the lists it turned up, read here. */
 export async function discover(angle: number, tenantId = currentTenantId()): Promise<Candidate[]> {
   const s = told(tenantId);
-  const known = [...companies(tenantId).sort((a, b) => b.foundAt - a.foundAt).slice(0, 150).map((c) => c.domain || c.name), ...ideals(tenantId).slice(0, 120).map((x) => x.domain || x.name)];
+  // Everyone already looked at, on our lists or never to be contacted: all of them, so no search is spent finding them again.
+  const known = [...new Set([...companies(tenantId).sort((a, b) => b.foundAt - a.foundAt).slice(0, 400).map((c) => c.name), ...ideals(tenantId).map((x) => x.name), ...s.avoid.split(/\n+/).map((x) => x.trim()).filter(Boolean)])].map((x) => x.slice(0, 60));
   const system = `You find companies that could become clients of ${getAcademyContext(tenantId).academyName}, a South African academy. You only list real companies you read about here.`;
   const about = `${wanted(s)}\n${lessons(companies(tenantId))}`;
   const a = await ask({
     system,
-    prompt: `${about}\n\nLook at: ${angleOf(s, angle)}\n\nSearch the web (South African companies only). List up to 15 companies ${FITS}, and these we know already: ${known.join(', ') || 'none yet'}. Also give up to three pages from the results that name many South African companies with such a sign (learnership and graduate lists, news roundups, award and employer lists): they are read next.\n\nEnd with one JSON object in a code block: {"companies": [{"name": "", "website": "https://…", "sign": the number of the sign it shows, "why": "one line: what the page says, and when", "url": "the page you read it on"}], "lists": ["page address"]}`,
+    prompt: `${about}\n\nLook at: ${angleOf(s, angle)}\n\nSearch the web (South African companies only). List up to 15 companies ${FITS}, and every company named here (we know them already, or our team is talking to them): ${known.join('; ') || 'none yet'}. When the obvious names are all here, look further: smaller, regional or less known ones. Also give up to three pages from the results that name many South African companies with such a sign (learnership and graduate lists, news roundups, award and employer lists): they are read next.\n\nEnd with one JSON object in a code block: {"companies": [{"name": "", "website": "https://…", "sign": the number of the sign it shows, "why": "one line: what the page says, and when", "url": "the page you read it on"}], "lists": ["page address"]}`,
     kind: 'find', searches: 2, maxTokens: 4000,
   });
   const out: Candidate[] = [];
+  // Why names were not kept, so a search that ends with nobody new can say why.
+  const not = { taken: 0, sign: 0, site: 0, page: 0 };
+  let named = 0;
   const add = (x: Record<string, unknown>, url: string) => {
     const name = str(x?.name, 120);
+    if (!name) return;
+    named++;
     const website = httpLink(x?.website) || (domainOf(str(x?.website)) ? `https://${domainOf(str(x?.website))}/` : '');
     const domain = domainOf(website);
     const sign = signAt(s, x?.sign);
-    if (!name || !theirOwnSite(domain) || !sign) return;
-    if (out.some((y) => y.domain === domain || nameKey(y.name) === nameKey(name)) || blockedReason({ name, domain }, tenantId)) return;
+    if (!theirOwnSite(domain)) { not.site++; return; }
+    if (!sign) { not.sign++; return; }
+    if (out.some((y) => y.domain === domain || nameKey(y.name) === nameKey(name)) || blockedReason({ name, domain }, tenantId)) { not.taken++; return; }
     out.push({ name, website, domain, why: str(x?.why, 300), url, from: 'research', sign });
   };
   const rows = (v: unknown) => (Array.isArray(v) ? (v as Record<string, unknown>[]).slice(0, 25) : []);
@@ -173,6 +180,7 @@ export async function discover(angle: number, tenantId = currentTenantId()): Pro
     const url = httpLink(x?.url);
     // It must have come up in the searches: its own site, or the page that names it.
     if (hostSeen(a, domainOf(str(x?.website))) || seenIn(a, url)) add(x, url);
+    else if (str(x?.name)) { named++; not.page++; }
   }
   // The lists that came up, read here: one page may name ten.
   const lists: { url: string; text: string }[] = [];
@@ -180,15 +188,19 @@ export async function discover(angle: number, tenantId = currentTenantId()): Pro
   if (lists.length) {
     const b = await ask({
       system,
-      prompt: `${about}\n\nPages that name companies:\n${lists.map((l, i) => `=== PAGE ${i + 1}\n${l.text}`).join('\n\n')}\n\nList up to 25 South African companies from these pages ${FITS}. A website that is not on the page is given only when you are sure of it, otherwise leave the company out. We know these already: ${known.join(', ') || 'none yet'}.\n\nEnd with one JSON object in a code block: {"companies": [{"name": "as the page writes it", "website": "https://…", "sign": the number of the sign it shows, "why": "one line: what the page says, and when", "page": the number of the page}]}`,
+      prompt: `${about}\n\nPages that name companies:\n${lists.map((l, i) => `=== PAGE ${i + 1}\n${l.text}`).join('\n\n')}\n\nList up to 25 South African companies from these pages ${FITS}. A website that is not on the page is given only when you are sure of it, otherwise leave the company out. Leave out every company named here: ${known.join('; ') || 'none yet'}.\n\nEnd with one JSON object in a code block: {"companies": [{"name": "as the page writes it", "website": "https://…", "sign": the number of the sign it shows, "why": "one line: what the page says, and when", "page": the number of the page}]}`,
       kind: 'find', maxTokens: 4000,
     });
     for (const x of rows(jsonOf<{ companies?: unknown }>(b)?.companies)) {
       const l = lists[Math.round(Number(x?.page)) - 1];
       // Really on that page.
       if (l && isNamed(l.text, str(x?.name, 120))) add(x, l.url);
+      else if (str(x?.name)) { named++; not.page++; }
     }
   }
+  const run = runState(tenantId);
+  run.lastFind = !named ? `${angleOf(s, angle)}: no companies came up` : [`${angleOf(s, angle)}: ${named} names, ${out.length} new`, not.taken && `${not.taken} already looked at or on the team's lists`, not.sign && `${not.sign} without a sign`, not.site && `${not.site} without a website of their own`, not.page && `${not.page} not on a page that could be checked`].filter(Boolean).join(', ');
+  saveRun(tenantId);
   return out.slice(0, 40);
 }
 

@@ -122,7 +122,7 @@ function Today({ data, act, open, go }: { data: Overview; act: Act; open: (id: s
         <div className="pg-card-h">
           <div>
             <h2><Icon name="building" size={16} /> Companies to choose from ({listed.length})</h2>
-            <p className="pg-sub">Yes writes the first email for you to check. No teaches Thuso what to leave out. {data.research.researched ? `Looked at ${data.research.researched} today, ${data.research.kept} scored ${min} or more.` : ''} {data.research.blocked && !data.research.doing ? data.research.blocked : ''}</p>
+            <p className="pg-sub">Yes writes the first email for you to check. No teaches Thuso what to leave out. {data.research.researched ? `Looked at ${data.research.researched} today, ${data.research.kept} scored ${min} or more.` : ''} {data.research.blocked && !data.research.doing ? data.research.blocked : ''}{data.research.lastFind && !data.research.doing && !data.research.extra ? <span className="ob-dim" style={{ display: 'block', marginTop: 4 }}>Last search: {data.research.lastFind}.</span> : null}</p>
           </div>
           {data.canManage && (
             <button type="button" className="btn ghost sm" disabled={Boolean(busy) || data.research.extra > 0} onClick={() => void run('find', { action: 'findNow', n: 5 })}>

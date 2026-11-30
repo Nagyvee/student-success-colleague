@@ -160,6 +160,8 @@ test('only companies that came up in the searches, with their own site, not know
   });
   const found = await m.re.discover(0);
   assert.deepEqual(found.map((x) => x.name), ['Good Co', 'Named In News']);
+  assert.match(m.st.runState().lastFind!, /7 names, 2 new, 2 already looked at or on the team's lists, 1 without a sign, 1 without a website of their own, 1 not on a page that could be checked/);
+  assert.match(String(asked[0].messages[0].content), /every company named here[^:]*: [^\n]*Known One/);
   assert.equal(asked[0].tools![0].type, 'web_search_20250305');
   assert.match(String((asked[0].messages[0].content)), /20 to 200 employees/);
   // 6 searches are 6 cents; 20,000 tokens in and 1,000 out are a quarter of a cent.
@@ -259,14 +261,15 @@ test('Find 5 now finds that many good ones, looks at three times as many at most
   assert.equal(last, 'the limit for this search');
   assert.ok(m.st.spend().usd - from < 0.2 + 0.16, String(m.st.spend().usd - from));
   assert.ok(m.st.spend().kinds!.find!.calls >= 1 && m.st.spend().kinds!.read!.calls >= 1);
-  // Nobody new: two searches, then it stops.
+  // Nobody new: three different searches, then it stops, and says why.
   ai = () => ({ content: [searched('https://n.example/a'), json({ companies: [] })] });
   m.st.savePool([]);
   m.run.findNow(5, 'default', NOW);
   const before = asked.length;
   for (let i = 0; i < 6; i++) await m.run.researchStep('default', NOW + 2_000_000 + i * 20_000);
-  assert.equal(asked.length - before, 2);
+  assert.equal(asked.length - before, 3);
   assert.equal(m.st.runState().extra, 0);
+  assert.match(m.st.runState().lastFind!, /^Nobody new in three different searches\. .*no companies came up/);
 }));
 
 test('a page is read as words, in one pass, and only from the public web', () => T(async () => {
@@ -374,6 +377,13 @@ test('the best address its own pages give, never one to look for: a person, HR, 
   assert.match(tries[0], /general inbox \(sales@fastfreight\.co\.za\)[\s\S]*pass it to whoever looks after training or HR/);
   assert.match(tries[1], /no line asking them to pass it on/);
   assert.match(c.thread[0].text, /^Hello Fast Freight team,[\s\S]*could you pass it to whoever looks after training\?/);
+  // Someone named, at a general inbox: the team is greeted and asked to pass it to them, even when the AI forgot.
+  ai = () => ({ content: [json({ ...FIRST, text: FIRST.text })] });
+  const named = m.out.approve(company({ name: 'Sasria SOC Ltd', domain: 'sasria.co.za', contact: { name: 'Shyless Shai', role: 'HR Manager', email: 'info@sasria.co.za', phone: '', source: 'x' } }), 'Nigel');
+  await m.out.draftNext();
+  assert.match(named.thread[0].text, /^Hello Sasria team,\n/);
+  assert.match(named.thread[0].text, /If this is not yours, could you pass it to Shyless Shai \(HR Manager\)\? May I send/);
+  assert.doesNotMatch(named.thread[0].text, /Hi Sipho|Hi Shyless/);
   assert.deepEqual(['info@x.co.za', 'sales@x.co.za', 'enquiries@x.co.za', 'hr@x.co.za', 'thandi@x.co.za', 'careers@x.co.za'].map(t.generalAddress), [true, true, true, false, false, false]);
 }));
 

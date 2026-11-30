@@ -30,7 +30,10 @@ const DAY = 86_400_000;
 const paragraphs = (t: string) => t.replace(/\r/g, '').split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
 const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const firstName = (c: Company) => (/^[\p{L}'-]{2,}/u.exec(c.contact.name.replace(/^(mr|mrs|ms|miss|dr|prof)\.?\s+/i, ''))?.[0] || '');
-const hello = (c: Company) => (firstName(c) ? `Hi ${firstName(c)},` : `Hello ${c.name} team,`);
+/** "Sasria SOC Ltd" → "Sasria". */
+const shortName = (n: string) => n.replace(/\s*\((pty|proprietary)\)\s*/gi, ' ').replace(/\b(pty|ltd|limited|soc|inc|npc|cc|holdings|group)\b\.?/gi, ' ').replace(/\s+/g, ' ').trim() || n;
+/** A first email to a general inbox greets whoever reads it, even when we know who we would like it to reach. */
+const hello = (c: Company, first = false) => (firstName(c) && !(first && generalAddress(c.contact.email)) ? `Hi ${firstName(c)},` : `Hello ${shortName(c.name)} team,`);
 
 /* ── Stopping ─────────────────────────────────────────────────────────────── */
 
@@ -133,14 +136,15 @@ export async function writeFirst(c: Company): Promise<Message> {
   let wrong: string[] = [];
   // An inbox anyone may read: whoever opens it is asked to pass it on, so nobody has to look for the right person.
   const general = generalAddress(c.contact.email);
-  const passOn = general ? `\nIt goes to a general inbox (${c.contact.email}): just before the question, add one short line asking whoever reads it to pass it to ${c.contact.name || 'whoever looks after training or HR'} if it is not theirs.` : '';
+  const who = c.contact.name ? `${c.contact.name}${c.contact.role ? ` (${c.contact.role})` : ''}` : 'whoever looks after training or HR';
+  const passOn = general ? `\nIt goes to a general inbox (${c.contact.email}), so it starts with "${hello(c, true)}": just before the question, add one short line asking whoever reads it to pass it to ${who}.` : '';
   const passedOn = (t: string) => !general || /pass (it|this)|forward/i.test(t);
   // A second try says what was wrong with the first.
   for (let i = 0; i < 2; i++) {
     try {
       const a = await ask({
         model: writerModel(), maxTokens: 3000, system: voice(c),
-        prompt: `Write the only email we may send before they answer. We may ask once: may we send them "${name}"${offer?.about ? ` (${offer.about})` : ''}?\n\nTrue things about them (use one, the most telling):\n${c.facts.map((f) => `- ${f.text}`).join('\n')}\nWhy they might train people: ${c.fit.join('; ')}\nWhat we might offer later (do not pitch it now): ${c.service}\n\nStart with "${hello(c)}", then three short paragraphs, 55 to 95 words in all:\n1. The one thing you read about them, plainly ("I saw that ..."). One sentence. Never explain their own business to them, or what it means.\n2. Who we are and what we train people in, in a few words, one way it may touch their work, said as a possibility, and one or two concrete things in ${name} that someone in their job could use, taken only from what is in brackets above.\n3. One short question: shall I send it?\nWrite as one person ("I" for yourself, "we" for the academy), in short everyday sentences you would say aloud. Concrete things, no abstract ones. Name at most two things from ${name}, never a list. Never say or hint that we do the kind of training they already run, unless What we sell says so. Do not ask for a call. Do not sign it.${passOn}\n\nThe tone, from an email to another company (copy how it sounds, never what it says):\n"I saw that you opened a second warehouse in May and are hiring ten junior planners.\n\nI'm with ${getAcademyContext().academyName}. We train people in data and software. If you are training the new planners, our free guide may help: it has a checklist for choosing who to take on.\n\nShall I send it to you?"${wrong.length ? `\nYour last try had: ${wrong.join('; ')}. Write it without that.` : ''}\nJSON only: {"subject": "under 60 characters, specific to them, no capitals for effect", "text": "paragraphs separated by \\n\\n"}`,
+        prompt: `Write the only email we may send before they answer. We may ask once: may we send them "${name}"${offer?.about ? ` (${offer.about})` : ''}?\n\nTrue things about them (use one, the most telling):\n${c.facts.map((f) => `- ${f.text}`).join('\n')}\nWhy they might train people: ${c.fit.join('; ')}\nWhat we might offer later (do not pitch it now): ${c.service}\n\nStart with "${hello(c, true)}", then three short paragraphs, 55 to 95 words in all:\n1. The one thing you read about them, plainly ("I saw that ..."). One sentence. Never explain their own business to them, or what it means.\n2. Who we are and what we train people in, in a few words, one way it may touch their work, said as a possibility, and one or two concrete things in ${name} that someone in their job could use, taken only from what is in brackets above.\n3. One short question: shall I send it?\nWrite as one person ("I" for yourself, "we" for the academy), in short everyday sentences you would say aloud. Concrete things, no abstract ones. Name at most two things from ${name}, never a list. Never say or hint that we do the kind of training they already run, unless What we sell says so. Do not ask for a call. Do not sign it.${passOn}\n\nThe tone, from an email to another company (copy how it sounds, never what it says):\n"I saw that you opened a second warehouse in May and are hiring ten junior planners.\n\nI'm with ${getAcademyContext().academyName}. We train people in data and software. If you are training the new planners, our free guide may help: it has a checklist for choosing who to take on.\n\nShall I send it to you?"${wrong.length ? `\nYour last try had: ${wrong.join('; ')}. Write it without that.` : ''}\nJSON only: {"subject": "under 60 characters, specific to them, no capitals for effect", "text": "paragraphs separated by \\n\\n"}`,
       });
       const j = jsonOf<{ subject?: string; text?: string }>(a);
       subject = String(j?.subject || '').replace(/\s+/g, ' ').trim().slice(0, 90);
@@ -153,10 +157,22 @@ export async function writeFirst(c: Company): Promise<Message> {
       break;
     }
   }
+  // Whatever the AI did: a general inbox is always asked to pass it on, and greeted as a team.
+  if (text && general) {
+    text = text.replace(/^(hi|hello|dear)\b[^\n,]*,/i, hello(c, true));
+    if (!passedOn(text)) {
+      // Just before the question it ends with.
+      const p = paragraphs(text);
+      const parts = (p.pop() || '').split(/(?<=[.!?])\s+/);
+      const q = parts.map((x) => x.trim().endsWith('?')).lastIndexOf(true);
+      parts.splice(q < 0 ? parts.length : q, 0, `If this is not yours, could you pass it to ${who}?`);
+      text = [...p, parts.join(' ')].join('\n\n');
+    }
+  }
   if (!text || draftProblems(subject, text, 'first').length) {
     // A plain one a person can work from.
     subject = `${name} for ${c.name}`.slice(0, 88);
-    text = `${hello(c)}\n\n${c.facts[0] ? `I read that ${c.facts[0].text.replace(/\.$/, '').replace(/^[A-Z](?=[a-z])/, (x) => x.toLowerCase())}.` : `I came across ${c.name}.`} We train teams in ${c.service || 'practical technology skills'}, and it made me think of you.\n\nWe have put together ${name.replace(/^The /, 'the ')}${offer?.about ? `: ${offer.about.replace(/\.$/, '')}` : ''}.${general ? ` If this is not yours, could you pass it to ${c.contact.name || 'whoever looks after training'}?` : ''} May I send it to you?`;
+    text = `${hello(c, true)}\n\n${c.facts[0] ? `I read that ${c.facts[0].text.replace(/\.$/, '').replace(/^[A-Z](?=[a-z])/, (x) => x.toLowerCase())}.` : `I came across ${c.name}.`} We train teams in ${c.service || 'practical technology skills'}, and it made me think of you.\n\nWe have put together ${name.replace(/^The /, 'the ')}${offer?.about ? `: ${offer.about.replace(/\.$/, '')}` : ''}.${general ? ` If this is not yours, could you pass it to ${who}?` : ''} May I send it to you?`;
   }
   return newMessage({ kind: 'first', subject, text });
 }

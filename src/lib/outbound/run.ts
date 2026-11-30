@@ -71,8 +71,9 @@ export async function researchStep(tenantId = currentTenantId(), now = Date.now(
     if (!list.length) list = idealCandidates(tenantId);
     if (!list.length) {
       const left = extra ? r.month : r.today;
-      if (run.dry >= (extra ? 2 : 3) || left < DISCOVER_USD) {
+      if (run.dry >= 3 || left < DISCOVER_USD) {
         // Nobody new after a few different searches: enough for now (each one costs).
+        if (run.dry >= 3) run.lastFind = `Nobody new in three different searches. ${run.lastFind || ''}`.trim();
         if (extra) { run.extra = 0; run.looks = 0; } else { run.done = true; await finishDay(tenantId, now, run.dry >= 3 ? 'no more new names found' : 'budget reached'); }
         run.dry = 0; run.doing = ''; saveRun(tenantId);
         return 'nobody new';
