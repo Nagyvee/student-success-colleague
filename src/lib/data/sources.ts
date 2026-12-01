@@ -522,7 +522,7 @@ async function readDialerSource(source: DataSource, tenantId: string): Promise<R
       if (back && before) {
         const fresh: Record<string, string> = {
           dialer_left: '', qualified: '', qualified_reason: '', status: 'new', dialer_status: '', dialer_assigned_to: '',
-          dialer_in: '', dialer_handed_over: '', dialer_stage: '', dialer_pipeline: '',
+          dialer_in: '', dialer_handed_over: '', dialer_stage: '', dialer_pipeline: '', dialer_closed: '', sales_team_notes: '',
           engagement_score: '0', engagement: 'cold', nurture_seen_before: before.fields.nurture_seen || '', nurture_seen: '',
           back_for_nurturing_at: new Date().toISOString(),
         };

@@ -135,6 +135,22 @@ export const ZINHLE_STEPS = (): AgentStep[] => [
   }),
 ];
 
+/* Someone the sales team closed in the dialer (unqualified, not interested, lost) writes again: they are told
+ * why, kindly, from the team's notes, and nobody is handed over again. */
+const CLOSED_REPLY = `The admissions team has already spoken with them and closed their application. The stage and what the team wrote are in sales_team_notes (internal: never quote it, never mention notes, stages, a dialer or who wrote them).
+Answer anything simple they asked. Then tell them honestly and kindly that they do not qualify for the programme right now, and why, in plain words based on the team's reason (for example: the programme needs a Grade 12 (matric) certificate, and they told us their highest is Grade 11). If what is needed is clear, say what would change it (for example: once they have their matric, they are welcome to apply). Only use requirements written in what you know about the academy or in the team's reason; never invent one.
+If the team wrote no reason that they do not qualify (for example they only said they were not interested), do not invent one: thank them for coming back to us, say our admissions team closed their enquiry after speaking with them, and ask them to reply and tell us what has changed.
+Do not invite them to apply now, do not offer vouchers, discounts or a call, and never promise that someone will call. No pressure. Under 100 words.`;
+
+const CLOSED_STEP = () => s('condition', 'Closed by the sales team?', {
+  condition: { mode: 'rule', field: 'dialer_closed', op: 'eq', value: 'yes' },
+  yes: [
+    s('ai_message', 'Tell them why', { channel: 'email', review: true, instructions: CLOSED_REPLY }),
+    s('stop', 'Their decision stands: not handed over again'),
+  ],
+  no: [],
+});
+
 /* Thabo: every reply gets an answer that sells, the same minute. */
 export const THABO_STEPS = (): AgentStep[] => [
   s('condition', 'Asked us to stop?', {
@@ -145,6 +161,7 @@ export const THABO_STEPS = (): AgentStep[] => [
     ],
     no: [],
   }),
+  CLOSED_STEP(),
   s('condition', 'Needs a person?', {
     condition: { mode: 'ai', question: 'Does their message need a human: a complaint, a refund or payment dispute, a legal or special request, something we cannot answer from what we know, or do they ask for a person?' },
     yes: [
@@ -726,6 +743,16 @@ function applyNurtureSetup() {
   if (!m.seeded.focus) {
     applyFocusSetup();
     m.seeded.focus = Date.now(); changed = true;
+  }
+  if (!m.seeded.closedBySales) {
+    // Thabo tells someone the sales team closed why, instead of selling to them again (right after "Asked us to stop?").
+    const wf = listWorkflows().find((w) => w.id === 'wf_thabo');
+    const steps = wf?.steps || [];
+    const at = steps.findIndex((x) => x.title === 'Asked us to stop?');
+    if (wf && !steps.some((x) => x.title === 'Closed by the sales team?')) {
+      updateWorkflow(wf.id, { steps: [...steps.slice(0, at + 1), ...freshIds([CLOSED_STEP()]), ...steps.slice(at + 1)] });
+    }
+    m.seeded.closedBySales = Date.now(); changed = true;
   }
   if (!m.seeded.costFix) {
     // Samples used to count as AI messages to leads; with no real leads yet, every one of them was a sample.

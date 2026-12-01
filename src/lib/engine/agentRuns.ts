@@ -462,7 +462,8 @@ async function stepOnce(run: AgentRun, tenantId: string): Promise<boolean> {
       if (rec && run.record.sourceId && field === 'status' && /^ready to (apply|enrol|sign up)$/i.test(value)) {
         const { qualifyLead } = await import('@/lib/nurture/qualify');
         const q = await qualifyLead(run.record.sourceId, run.record.key, { reason: 'ready', note: (run.vars.last_reply || rec.fields.last_reply || '').slice(0, 400) || undefined, keepRunId: run.id }, tenantId);
-        if (q && !q.alreadyQualified) addLog(run, step, 'ok', `Qualified and handed to the sales team (Discord: ${q.discord}; dialer: ${q.dialer}).`);
+        if (q?.closed) addLog(run, step, 'info', `Not handed over: ${q.dialer}. The team's decision stands.`);
+        else if (q && !q.alreadyQualified) addLog(run, step, 'ok', `Qualified and handed to the sales team (Discord: ${q.discord}; dialer: ${q.dialer}).`);
       }
       run.cursor = next();
       return true;
@@ -581,6 +582,9 @@ async function doMessage(run: AgentRun, given: AgentStep) {
       addLog(run, step, 'ok', 'Reviewer checked the draft: passes.');
     }
   }
+
+  // Someone the sales team closed gets the AI's answer with their reason, or a person writes it: never a playbook message.
+  if (f.dialer_closed === 'yes' && dept === 'admissions' && !draft.viaAi && !run.vars._hold) run.vars._hold = 'The sales team closed them and the AI could not write the answer, so a person writes it.';
 
   run.vars.last_subject = draft.subject;
   run.vars.last_message = draft.body;

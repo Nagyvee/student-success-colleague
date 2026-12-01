@@ -111,7 +111,7 @@ export function dialerConnection(tenantId = currentTenantId()): { url: string; k
 /** Who in the sales team the dialer gave a lead to (their Discord ID or username when the dialer has it). */
 export interface Assignee { id: string; name: string; discord?: string }
 
-type DialerReply = { ok: boolean; outcome?: string; id?: string; error?: string; assigned?: Assignee; stage?: string; was?: string; wasOwner?: string; missing?: boolean };
+type DialerReply = { ok: boolean; outcome?: string; id?: string; error?: string; assigned?: Assignee; stage?: string; was?: string; wasOwner?: string; missing?: boolean; notes?: string[] };
 type AssignedJson = { assigned_to?: { id?: unknown; name?: unknown; discord_id?: unknown } | null };
 
 function assigneeOf(j: AssignedJson): Assignee | undefined {
@@ -170,9 +170,10 @@ async function handOverInDialer(s: ReturnType<typeof handoffSettings>, rec: Pick
       if (!j404.error) return { ok: false, missing: true, error: 'the dialer does not have the hand-over update yet' };
       return { ok: false, error: j404.error };
     }
-    const j = (await res.json().catch(() => ({}))) as AssignedJson & { ok?: boolean; outcome?: string; lead_id?: string; stage?: string | null; was?: string | null; was_owner?: string | null; error?: string };
+    const j = (await res.json().catch(() => ({}))) as AssignedJson & { ok?: boolean; outcome?: string; lead_id?: string; stage?: string | null; was?: string | null; was_owner?: string | null; error?: string; notes?: unknown };
     if (!res.ok || !j.ok) return { ok: false, error: j.error || `HTTP ${res.status}` };
-    return { ok: true, outcome: j.outcome, id: j.lead_id || undefined, assigned: assigneeOf(j), stage: j.stage || undefined, was: j.was || undefined, wasOwner: j.was_owner || undefined };
+    const notes = Array.isArray(j.notes) ? j.notes.map((n) => String(n)).slice(0, 8) : undefined;
+    return { ok: true, outcome: j.outcome, id: j.lead_id || undefined, assigned: assigneeOf(j), stage: j.stage || undefined, was: j.was || undefined, wasOwner: j.was_owner || undefined, ...(notes ? { notes } : {}) };
   } catch (e) {
     return { ok: false, error: (e as Error).message };
   }
@@ -192,6 +193,8 @@ export function dialerWords(r: DialerReply): string {
     case 'kept': return `already with the sales team in the dialer${r.stage ? ` (${r.stage})` : ''}: brief added`;
     case 'reassigned': return `moved to ${r.assigned?.name || 'a new owner'} in the dialer${r.stage ? ` (${r.stage})` : ''}`;
     case 'enrolled': return 'already enrolled in the dialer';
+    // The team closed them (unqualified, lost): left where they are, never back to New.
+    case 'closed': return `left in ${r.stage || 'a closed stage'} in the dialer: closed by the sales team`;
     case 'merged': return 'already in the dialer: brief added';
     case 'already': return 'already a lead in the dialer';
     default: return 'moved to New in the dialer';
@@ -216,6 +219,13 @@ export async function sendToDialer(sourceId: string, key: string, q: QualifyInpu
   if (r.id) setRecordField(sourceId, key, 'dialer_lead_id', r.id);
   if (r.stage) setRecordField(sourceId, key, 'dialer_stage', r.stage);
   if (r.assigned) setRecordField(sourceId, key, 'dialer_assigned_to', r.assigned.name);
+  // Closed by the team: closed here too, with what the team wrote (Thabo tells them why when they write).
+  if (r.ok && r.outcome === 'closed') {
+    const { teamNotesText } = await import('./pipeline');
+    setRecordField(sourceId, key, 'dialer_pipeline', 'lost');
+    setRecordField(sourceId, key, 'dialer_closed', 'yes');
+    setRecordField(sourceId, key, 'sales_team_notes', teamNotesText({ stage: r.stage || null, notes: r.notes }));
+  }
   return { words, reply: r };
 }
 
@@ -290,20 +300,28 @@ async function pushToDialer(s: ReturnType<typeof handoffSettings>, rec: Pick<Dat
   }
 }
 
-export interface QualifyResult { qualified: boolean; alreadyQualified: boolean; discord: string; dialer: string; brief: string }
+export interface QualifyResult { qualified: boolean; alreadyQualified: boolean; discord: string; dialer: string; brief: string; /** The sales team closed them: nothing was handed over. */ closed?: boolean }
 
 /** A lead said yes (or earned it): mark them, tell the team, put them in the dialer. Safe to call twice:
- *  a second "hot" changes nothing, but "Call me" after "hot" is news and goes out again. */
+ *  a second "hot" changes nothing, but "Call me" after "hot" is news and goes out again. A lead the sales
+ *  team closed (unqualified, not interested, lost) is never handed over again: their decision stands. */
 export async function qualifyLead(sourceId: string, key: string, q: QualifyInput, tenantId = currentTenantId()): Promise<QualifyResult | null> {
+  if (!getRecord(sourceId, key)) return null;
+  // Asked fresh, so someone closed in the dialer minutes ago is known.
+  const { checkStanding } = await import('./pipeline');
+  await checkStanding(sourceId, key, { keepRunId: q.keepRunId }, tenantId);
   const rec = getRecord(sourceId, key);
   if (!rec) return null;
   const f = rec.fields;
+  if (f.dialer_closed === 'yes') return closedByTeam(rec, q);
   const before = f.qualified_reason as QualifyReason | undefined;
   const already = f.qualified === 'yes';
   const news = !already || (QUALIFY_REASON[q.reason].now && (!before || !QUALIFY_REASON[before]?.now)) || (QUALIFY_REASON[q.reason].now && Date.now() - Date.parse(f.qualified_at || '') > 24 * 3600_000);
   const brief = leadBrief(rec, q);
   if (!news) return { qualified: true, alreadyQualified: true, discord: 'already sent', dialer: f.dialer_status || 'unchanged', brief };
 
+  // What to put back if the dialer says the team closed them after all.
+  const prior = { qualified: f.qualified || '', qualified_at: f.qualified_at || '', qualified_reason: f.qualified_reason || '', status: f.status || '' };
   const now = new Date().toISOString();
   setRecordField(sourceId, key, 'qualified', 'yes');
   setRecordField(sourceId, key, 'qualified_at', now);
@@ -327,8 +345,13 @@ export async function qualifyLead(sourceId: string, key: string, q: QualifyInput
   else if (!s.dialerOn) dialer = 'held: sending to the dialer is switched off';
   else if (!liveAllowed(getTenantIntegrations(tenantId).liveOutreachEnabled)) dialer = sendingPaused() ? 'held: test phase (sending is paused on this server)' : 'held: Live Outreach is off';
   else {
-    // Every qualified lead ends up in the dialer (released, added, or back to New), with the brief.
+    // Every qualified lead ends up in the dialer (released, added, or back to New, once), with the brief.
     const sent = await sendToDialer(sourceId, key, q, brief, tenantId);
+    // Closed by the team after all (in the minutes since Thuso asked): left there, and nobody is told to call.
+    if (sent.reply.ok && sent.reply.outcome === 'closed') {
+      for (const [k, v] of Object.entries(prior)) setRecordField(sourceId, key, k, v);
+      return closedByTeam(getRecord(sourceId, key) || rec, q);
+    }
     dialer = sent.words;
     assignee = sent.reply.assigned;
   }
@@ -355,6 +378,19 @@ export async function qualifyLead(sourceId: string, key: string, q: QualifyInput
   }
   log('system', 'dispatch', `${preview ? '[preview] ' : ''}${rec.name} ${QUALIFY_REASON[q.reason].said} (${leadChannel(f)}). Qualified: Discord ${discord}; dialer ${dialer}${assignee ? `, assigned to ${assignee.name}` : ''}.`);
   return { qualified: true, alreadyQualified: already, discord, dialer, brief };
+}
+
+/** The sales team closed them (unqualified, not interested, lost): nothing goes to the dialer or Discord, and the
+ *  nurturing journeys stop (except the agent answering them now, who tells them why). */
+async function closedByTeam(rec: DataRecord, q: QualifyInput): Promise<QualifyResult> {
+  const f = rec.fields;
+  const stage = f.dialer_stage || 'a closed stage';
+  if (f.preview !== 'yes') {
+    const { stopRunsFor } = await import('@/lib/engine/agentRuns');
+    stopRunsFor(rec.email, rec.key, `${rec.name} was closed by the sales team in the dialer (${stage}), so the nurturing messages stop.`, q.keepRunId);
+  }
+  log('system', 'info', `${rec.name} ${QUALIFY_REASON[q.reason].said}, but the sales team closed them in the dialer (${stage}): left there, not handed over again.`);
+  return { qualified: false, alreadyQualified: f.qualified === 'yes', closed: true, discord: 'not sent: closed by the sales team', dialer: `left in ${stage} in the dialer: closed by the sales team`, brief: leadBrief(rec, q) };
 }
 
 /** "Send a test" from Settings: a card in Discord, nothing else. */

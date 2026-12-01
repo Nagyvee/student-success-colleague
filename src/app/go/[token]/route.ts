@@ -98,7 +98,9 @@ async function handle(req: Request, token: string, method: 'GET' | 'POST'): Prom
         const val = (k: string, max: number) => String(form?.get(k) || '').replace(/\s+/g, ' ').trim().slice(0, max);
         const phone = val('phone', 30);
         const bestTime = val('when', 40) || 'as soon as possible';
-        await qualifyLead(p.s, p.k, { reason: p.x === 'call' ? 'call' : offer ? 'offer' : 'enrol', detail: msg?.name, phone: phone || undefined, bestTime, note: val('note', 500) || undefined });
+        const q = await qualifyLead(p.s, p.k, { reason: p.x === 'call' ? 'call' : offer ? 'offer' : 'enrol', detail: msg?.name, phone: phone || undefined, bestTime, note: val('note', 500) || undefined });
+        // Closed by the sales team: nobody is going to call, so the page never says so.
+        if (q?.closed) return page('Thank you', `<h1>Thank you${first ? `, ${escHtml(first)}` : ''}</h1><p>Our admissions team has already spoken with you about this, so nobody will call from here. If something has changed since then, reply to our email and tell us what has changed.</p>`, 200, logo);
         const programme = leadProgramme(rec.fields);
         const watch = `/go/${signTrack({ ...p, x: 'video' })}`;
         return page('We will call you', `<h1>Done${first ? `, ${escHtml(first)}` : ''}!</h1><p>A Student Advisor from ${escHtml(ac.academyName)} will call you ${escHtml(bestTime.toLowerCase())}${phone ? ` on <b>${escHtml(phone)}</b>` : ''}. Keep your phone close: it takes about ten minutes, and we'll set everything up together.</p>${programme ? `<p>While you wait:<br><a class="watch" href="${watch}">Watch the short video about ${escHtml(programme)} &rarr;</a></p>` : ''}<p class="muted">Changed your mind? Just reply to our email.</p>`, 200, logo);

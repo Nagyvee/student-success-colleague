@@ -183,6 +183,14 @@ export async function dispatchLmsEvent(event: WorkflowTrigger, learner: { id: st
 
 /* ── Replies ──────────────────────────────────────────────────────────────── */
 
+/** Leads only: asks the dialer where they are before an agent answers (a lead closed there minutes ago is known). */
+async function standingBeforeAnswering(recs: Pick<DataRecord, 'sourceId' | 'key'>[]): Promise<void> {
+  const leads = recs.filter((r) => r.sourceId === LEADS_SOURCE_ID);
+  if (!leads.length) return;
+  const { checkStanding } = await import('@/lib/nurture/pipeline');
+  for (const r of leads) await checkStanding(r.sourceId, r.key).catch(() => null);
+}
+
 export async function dispatchReply(email: string, text: string, name?: string, meta: { messageId?: string; subject?: string; manual?: boolean } = {}): Promise<number> {
   const recs = findRecordsByEmail(email);
   for (const r of recs) appendConversation(r.sourceId, r.key, 'them', text);
@@ -197,6 +205,8 @@ export async function dispatchReply(email: string, text: string, name?: string, 
   // A person testing a reply from the Inbox wants to see the answer, autopilot or not.
   if (!autopilotOn() && !meta.manual) return 0;
   const wfs = agentWorkflows().filter((w) => w.agentTrigger?.kind === 'reply.received' && (meta.manual || autopilotFor(w)));
+  // Where they are in the dialer now: someone the sales team closed is told why, not sold to again.
+  if (wfs.length) await standingBeforeAnswering(recs);
   let started = 0;
   for (const wf of wfs) {
     const src = wf.agentTrigger?.sourceId;
@@ -226,6 +236,7 @@ export async function dispatchWhatsAppReply(rec: DataRecord, text: string, meta:
   // Whoever they have been hearing from: Zinhle once she has worked with them, otherwise Naledi (who signs the WhatsApps).
   const agents = listCustomAgents();
   const speaker = agents.find((a) => a.id === (agentWorkedWith('ag_zinhle', rec.key) ? 'ag_zinhle' : 'ag_naledi'));
+  if (wfs.length) await standingBeforeAnswering([rec]);
   let started = 0;
   for (const wf of wfs) {
     const r = await startAgentRun({

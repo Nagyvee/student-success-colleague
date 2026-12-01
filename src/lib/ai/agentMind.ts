@@ -140,6 +140,15 @@ export function fallbackMessage(ctx: MindContext, step: AgentStep): DraftMessage
       viaAi: false,
     };
   }
+  if (kind === 'admissions' && f.dialer_closed === 'yes') {
+    // Closed by the sales team: never a sales message. (This one always waits for a person.)
+    return {
+      subject: `Your enquiry with ${ac.academyName}`,
+      body: `Hi ${name},\n\nThank you for getting back to us. Our admissions team has already spoken with you and closed your application, so I cannot take it further from here. If something has changed since then, please reply and tell us what has changed.\n\n${sign}`,
+      ask: 'Reply and tell us what has changed.',
+      viaAi: false,
+    };
+  }
   if (kind === 'admissions') {
     const interest = f.interest || f.programme || 'our programmes';
     return {

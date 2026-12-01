@@ -69,12 +69,18 @@ before(async () => {
       if (body.name === 'Vuyo Memani') return json({ ok: true, outcome: 'reassigned', lead_id: '22222222-2222-4222-8222-222222222222', stage: 'New Lead', was_owner: 'Larreth Jimu', assigned_to: { id: 'ag-1', name: 'Thabile Mhlanga', discord_id: '123456789012345678' } });
       // Being worked by Siphumezo already: nothing changes.
       if (body.name === 'Kept Lead') return json({ ok: true, outcome: 'kept', lead_id: '33333333-3333-4333-8333-333333333333', stage: 'Contacted on WhatsApp', assigned_to: { id: 'ag-2', name: 'Siphumezo Vuke', discord_id: '223456789012345678' } });
+      // Closed by the team a moment ago: left in Unqualified, with the team's notes.
+      if (body.name === 'Closed Race') return json({ ok: true, outcome: 'closed', lead_id: '55555555-5555-4555-8555-555555555555', stage: 'Unqualified', was: 'Unqualified', notes: ['2026-11-24 Call: Not interested'], assigned_to: { id: 'ag-1', name: 'Thabile Mhlanga', discord_id: '123456789012345678' } });
       return new Response(JSON.stringify({ ok: true, outcome: 'reset', lead_id: '11111111-1111-4111-8111-111111111111', stage: 'New Lead', was: 'Voicemail',
         assigned_to: { id: 'ag-2', name: 'Siphumezo Vuke', discord_id: '223456789012345678' } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
     if (handoffApi && u.pathname === '/api/v1/handoff/status' && init?.method === 'POST') {
-      const ids = (JSON.parse(String(init.body || '{}')).ids || []) as string[];
-      return new Response(JSON.stringify({ ok: true, leads: pipeline.filter((p) => ids.includes(String(p.id))) }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      const body = JSON.parse(String(init.body || '{}')) as { ids?: string[]; find?: { lead_id?: string; phone?: string; email?: string } };
+      const ids = body.ids || [];
+      const f = body.find;
+      // One person, by lead id, number or email; or a list of lead ids.
+      const leads = f ? pipeline.filter((p) => (f.lead_id && p.id === f.lead_id) || (f.phone && p.phone === f.phone) || (f.email && p.email === f.email)) : pipeline.filter((p) => ids.includes(String(p.id)));
+      return new Response(JSON.stringify({ ok: true, leads }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
     const rel = /^\/api\/v1\/nurture\/([^/]+)\/release$/.exec(u.pathname);
     if (rel && init?.method === 'POST') {
@@ -346,3 +352,76 @@ test('a qualified lead given to someone who takes no Thuso leads goes to someone
   assert.doesNotMatch(post.content, /Kept Lead/);
   assert.deepEqual(post.allowed_mentions.users, ['123456789012345678']);
 }));
+
+test('someone the sales team closed (like Thabile\'s Grade 11 lead) is never handed over again: no dialer move, no Discord card, and their reason is kept for Thabo', () => T(async () => {
+  const { readPipeline, checkStanding } = await import('../src/lib/nurture/pipeline');
+  handoffApi = true;
+  const L = m.src.LEADS_SOURCE_ID;
+  m.rec.upsertRecord(L, { key: 'grade11@example.com', name: 'Ayanda Closed', email: 'grade11@example.com', phone: '+27600000011', fields: { platform: 'wa' } });
+  // In the dialer as Unqualified (found by their number: Thuso never had their lead id).
+  pipeline.push({ id: '44444444-4444-4444-8444-444444444444', phone: '+27600000011', stage: 'Unqualified', status: 'lost', final: true,
+    notes: ['2026-12-01 Moved to Unqualified', '2026-11-23 Call: Spoke to them: Highest qualification is Grade 11.'], assigned_to: { id: 'ag-1', name: 'Thabile Mhlanga' } });
+  const handed = handoffs.length;
+  const cards = discordPosts.length;
+  process.env.SENDING_PAUSED = 'false';
+  const r = await m.q.qualifyLead(L, 'grade11@example.com', { reason: 'ready', note: 'I want to sign up' });
+  process.env.SENDING_PAUSED = 'true';
+  assert.equal(r?.closed, true);
+  assert.equal(r?.qualified, false);
+  assert.equal(handoffs.length, handed, 'nothing is sent to the dialer: it stays in Unqualified');
+  assert.equal(discordPosts.length, cards, 'nobody is told to call them');
+  const f = m.rec.getRecord(L, 'grade11@example.com')!.fields;
+  assert.equal(f.qualified || '', '');
+  assert.equal(f.dialer_closed, 'yes');
+  assert.equal(f.dialer_lead_id, '44444444-4444-4444-8444-444444444444', 'found by their number, followed from now on');
+  assert.match(f.sales_team_notes, /^Stage: Unqualified \| .*Highest qualification is Grade 11\./);
+  assert.doesNotMatch(f.sales_team_notes, /Thabile/, 'never who wrote it');
+
+  // The team opens them again (back to WhatsApp): no longer closed here either.
+  pipeline[pipeline.length - 1] = { ...pipeline.at(-1)!, stage: 'Contacted - Whatsapp', status: 'with_sales', final: undefined, notes: undefined };
+  await readPipeline('default');
+  assert.equal(m.rec.getRecord(L, 'grade11@example.com')!.fields.dialer_closed, '');
+  assert.equal(m.rec.getRecord(L, 'grade11@example.com')!.fields.sales_team_notes, '');
+
+  // Lost on cost (Affordability) and not yet won back: still nurtured, and an offer can still move them once.
+  pipeline[pipeline.length - 1] = { ...pipeline.at(-1)!, stage: 'Affordability', status: 'lost', final: false, notes: ['2026-11-30 Call: Cannot afford it'] };
+  assert.ok(await checkStanding(L, 'grade11@example.com'));
+  assert.equal(m.rec.getRecord(L, 'grade11@example.com')!.fields.dialer_closed, '');
+  assert.equal(m.rec.getRecord(L, 'grade11@example.com')!.fields.dialer_pipeline, 'lost');
+}));
+
+test('closed in the dialer in the minutes after Thuso asked: the hand-over leaves them there, and nothing says to call', () => T(async () => {
+  handoffApi = true;
+  const L = m.src.LEADS_SOURCE_ID;
+  m.rec.upsertRecord(L, { key: 'race@example.com', name: 'Closed Race', email: 'race@example.com', phone: '+27600000012', fields: { platform: 'fb', status: 'new' } });
+  const cards = discordPosts.length;
+  process.env.SENDING_PAUSED = 'false';
+  const r = await m.q.qualifyLead(L, 'race@example.com', { reason: 'call', bestTime: 'Today' });
+  process.env.SENDING_PAUSED = 'true';
+  assert.equal(handoffs.at(-1)!.name, 'Closed Race');
+  assert.equal(r?.closed, true);
+  assert.equal(discordPosts.length, cards);
+  const f = m.rec.getRecord(L, 'race@example.com')!.fields;
+  assert.equal(f.qualified, '', 'not qualified after all');
+  assert.equal(f.status, 'new');
+  assert.equal(f.dialer_closed, 'yes');
+  assert.equal(f.dialer_status, 'left in Unqualified in the dialer: closed by the sales team');
+  assert.match(f.sales_team_notes, /Not interested/);
+  // The catch-up never tries them again.
+  const { catchUpQualified } = await import('../src/lib/nurture/pipeline');
+  process.env.SENDING_PAUSED = 'false';
+  const done = await catchUpQualified('default');
+  process.env.SENDING_PAUSED = 'true';
+  assert.ok(!done.some((d) => d.name === 'Closed Race'));
+}));
+
+test('Thabo asks "Closed by the sales team?" right after "Asked us to stop?", and then tells them why instead of selling', async () => {
+  const { THABO_STEPS } = await import('../src/lib/engine/departments');
+  const steps = THABO_STEPS();
+  assert.deepEqual(steps.slice(0, 2).map((x) => x.title), ['Asked us to stop?', 'Closed by the sales team?']);
+  const closed = steps[1];
+  assert.deepEqual(closed.condition, { mode: 'rule', field: 'dialer_closed', op: 'eq', value: 'yes' });
+  assert.deepEqual(closed.yes!.map((x) => x.kind), ['ai_message', 'stop']);
+  assert.match(closed.yes![0].instructions!, /sales_team_notes/);
+  assert.match(closed.yes![0].instructions!, /never invent/);
+});

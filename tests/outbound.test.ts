@@ -19,6 +19,10 @@ process.env.PUBLIC_BASE_URL = 'https://thuso.example.org';
 
 // Wednesday 25 November 2026, 09:00 in South Africa.
 const NOW = Date.parse('2026-11-25T07:00:00Z');
+// The clock starts there too, so what is counted by the month (spend) is the same month whatever day the tests run.
+const realNow = Date.now;
+const startedAt = realNow();
+Date.now = () => NOW + (realNow() - startedAt);
 const H = 3_600_000;
 const DAY = 24 * H;
 
