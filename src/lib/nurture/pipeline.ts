@@ -5,6 +5,7 @@ import { currentTenantId } from '@/lib/auth/tenantContext';
 import { liveAllowed } from '@/lib/email/pause';
 import { log as storeLog } from '@/lib/engine/store';
 import { HANDED_OVER, QUALIFY_REASON, dialerConnection, discordUserId, discordWebhook, isDiscordHook, leadBrief, sendToDialer, type QualifyReason } from './qualify';
+import { noteJourney } from './journey';
 
 /* Thuso and the dialer, kept in step (every 30 minutes, and when the server starts).
  *
@@ -118,6 +119,7 @@ async function noteWhere(sourceId: string, key: string, w: Where, keepRunId?: st
   set('dialer_closed', closed ? 'yes' : '');
   set('sales_team_notes', closed ? teamNotesText(w) : '');
   if (closed && !wasClosed) {
+    noteJourney(sourceId, key, { dir: 'note', ch: 'dialer', title: `Closed by the sales team (${w.stage || 'lost'})`, ...(w.assigned_to?.name ? { by: w.assigned_to.name } : {}) });
     const { stopRunsFor } = await import('@/lib/engine/agentRuns');
     stopRunsFor(rec.email, rec.key, `${rec.name} was closed by the sales team in the dialer (${w.stage || 'lost'}), so the nurturing messages stop.`, keepRunId);
     log('system', 'info', `${rec.name}: closed by the sales team in the dialer (${w.stage || 'lost'}). Thuso stops nurturing them and will not hand them over again.`);
@@ -128,6 +130,7 @@ async function noteWhere(sourceId: string, key: string, w: Where, keepRunId?: st
     set('with_advisor', 'yes');
     set('with_advisor_at', new Date().toISOString());
     const who = w.assigned_to?.name || 'the sales team';
+    noteJourney(sourceId, key, { dir: 'note', ch: 'dialer', title: `${who} moved them to ${w.stage || 'the next stage'}: Thuso stops following up`, ...(w.assigned_to?.name ? { by: w.assigned_to.name } : {}) });
     const { stopRunsFor } = await import('@/lib/engine/agentRuns');
     stopRunsFor(rec.email, rec.key, `${rec.name} is with ${who} in the dialer (${w.stage || 'moved on from New'}), so Thuso stops following up.`, keepRunId);
     log('system', 'info', `${rec.name}: ${who} moved them on from New in the dialer (${w.stage || 'with sales'}). Thuso stops following up; ${who.split(' ')[0]} is talking to them.`);
@@ -138,6 +141,7 @@ async function noteWhere(sourceId: string, key: string, w: Where, keepRunId?: st
   const now = new Date().toISOString();
   setRecordField(sourceId, key, 'status', next);
   setRecordField(sourceId, key, `${next}_at`, now);
+  noteJourney(sourceId, key, { dir: 'note', ch: 'dialer', title: `${next === 'enrolled' ? 'Enrolled' : 'Applied'} (${w.stage || 'in the dialer'})`, ...(w.assigned_to?.name ? { by: w.assigned_to.name } : {}) });
   // Their running journeys see it (the marketing emails stop once they applied).
   const { noteFacts } = await import('@/lib/engine/agentRuns');
   if (rec.email) noteFacts(rec.email, { status: next });

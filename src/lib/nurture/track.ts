@@ -9,6 +9,7 @@ import { log as storeLog } from '@/lib/engine/store';
 /** Lead nurturing is Admissions' work: its activity shows on that floor. */
 const log: typeof storeLog = (actor, level, text, extra = {}) => storeLog(actor, level, text, { dept: 'admissions', ...extra });
 import { bankDoc, bumpStat, libraryDoc } from './store';
+import { noteJourney } from './journey';
 
 /* Tracked links and what a lead's clicks mean.
  *
@@ -121,6 +122,7 @@ export async function noteEngagement(p: TrackPayload, kind: EngagementKind, deta
     setRecordField(p.s, p.k, 'opted_out', 'yes');
     setRecordField(p.s, p.k, 'opted_out_at', new Date().toISOString());
     bumpStat('optOuts');
+    noteJourney(p.s, p.k, { dir: 'did', ch: 'email', title: 'Unsubscribed from marketing messages', ref: p.m });
     log('system', 'info', `${rec.name} asked not to get marketing messages. Nurturing for them stops now.`);
     const { stopRunsFor } = await import('@/lib/engine/agentRuns');
     stopRunsFor(rec.email, rec.key, 'They unsubscribed from marketing messages.');
@@ -157,6 +159,11 @@ export async function noteEngagement(p: TrackPayload, kind: EngagementKind, deta
   if (counted && kind !== 'reply') bumpStat(kind === 'open' ? 'opens' : kind === 'click' ? 'clicks' : kind === 'quiz' ? 'quizzes' : 'videoViews');
 
   const after = updates.engagement || before;
+  // In their journey: what they did, once each, pointing at the message it came from (a reply is there as a message).
+  if (counted && kind !== 'reply') {
+    const title = kind === 'open' ? 'Opened the email' : kind === 'quiz' ? 'Took the career-fit quiz' : kind === 'video' ? 'Watched their programme video' : `Clicked "${detail || 'a link'}"`;
+    noteJourney(p.s, p.k, { dir: 'did', ch: kind === 'open' ? 'email' : 'web', title, ref: p.m, ...(after !== before ? { detail: `Now ${after === 'hot' ? 'hot' : after === 'warm' ? 'warming up' : after} (${updates.engagement_score || ''} points)` } : {}) });
+  }
   if (kind !== 'open') {
     const what = kind === 'quiz' ? 'took the career-fit quiz' : kind === 'video' ? 'watched their programme video' : kind === 'reply' ? 'replied' : `opened ${detail ? `"${detail}"` : 'a link'}`;
     log('system', 'lms', `${rec.name} ${what}.${after !== before ? ` ${first} is now a ${after} lead.` : ''}`);

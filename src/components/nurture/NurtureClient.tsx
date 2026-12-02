@@ -9,6 +9,7 @@ import MessagesTab from './MessagesTab';
 import BankTab from './BankTab';
 import { CampaignsTab, LeadsTab } from './LeadsTab';
 import VouchersTab from './VouchersTab';
+import ConversationsTab from './ConversationsTab';
 import './nurture.css';
 
 /* Lead Nurturing: the Admissions floor's marketing desk.
@@ -19,10 +20,11 @@ import './nurture.css';
  * to apply. The library is written and approved once; AI writes for one
  * person only when Zinhle sees a hot lead. */
 
-type Tab = 'journey' | 'messages' | 'bank' | 'leads' | 'campaigns' | 'vouchers' | 'quiz';
+type Tab = 'journey' | 'conversations' | 'messages' | 'bank' | 'leads' | 'campaigns' | 'vouchers' | 'quiz';
 
 const TABS: { id: Tab; label: string; icon: IconName }[] = [
   { id: 'journey', label: 'Journey', icon: 'flow' },
+  { id: 'conversations', label: 'Conversations', icon: 'chat' },
   { id: 'messages', label: 'Messages', icon: 'mail' },
   { id: 'bank', label: 'Content bank', icon: 'layers' },
   { id: 'leads', label: 'Leads', icon: 'users' },
@@ -36,12 +38,16 @@ export default function NurtureClient() {
   const [tab, setTab] = useState<Tab>('journey');
   // ?tab=leads&q=… (from the Leads drawer in the office) opens that tab with the search filled in.
   const [initialQ, setInitialQ] = useState('');
+  // ?tab=conversations&lead=<key> opens one lead's conversation.
+  const [convoKey, setConvoKey] = useState('');
   useEffect(() => {
     const p = new URLSearchParams(window.location.search);
     const t = p.get('tab');
     if (t) setTab(t as Tab);
     setInitialQ(p.get('q') || '');
+    setConvoKey(p.get('lead') || '');
   }, []);
+  const openConversation = useCallback((key: string) => { setConvoKey(key); setTab('conversations'); }, []);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'bad'; text: string } | null>(null);
   const [campaignFor, setCampaignFor] = useState<string | null>(null);
   const notify = useCallback((kind: 'ok' | 'bad', text: string) => setNotice({ kind, text }), []);
@@ -84,9 +90,10 @@ export default function NurtureClient() {
       </nav>
 
       {tab === 'journey' && <JourneyTab data={data} refresh={refresh} notify={notify} go={setTab} />}
+      {tab === 'conversations' && <ConversationsTab initialKey={convoKey} />}
       {tab === 'messages' && <MessagesTab data={data} refresh={refresh} notify={notify} onCampaign={(id) => { setCampaignFor(id); setTab('campaigns'); }} />}
       {tab === 'bank' && <BankTab data={data} refresh={refresh} notify={notify} />}
-      {tab === 'leads' && <LeadsTab data={data} refresh={refresh} notify={notify} initialQ={initialQ} />}
+      {tab === 'leads' && <LeadsTab data={data} refresh={refresh} notify={notify} initialQ={initialQ} onConversation={openConversation} />}
       {tab === 'campaigns' && <CampaignsTab data={data} refresh={refresh} notify={notify} preselect={campaignFor} />}
       {tab === 'vouchers' && <VouchersTab data={data} refresh={refresh} notify={notify} onCampaign={(id) => { setCampaignFor(id); setTab('campaigns'); }} />}
       {tab === 'quiz' && <QuizVideoTab data={data} refresh={refresh} notify={notify} />}

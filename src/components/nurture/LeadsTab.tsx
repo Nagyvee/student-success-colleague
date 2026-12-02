@@ -20,7 +20,7 @@ const stageOf = (r: LeadRow): Stage => leadStage(r);
 
 const heat = (e: LeadRow['engagement']) => (e === 'hot' ? 'hot' : e === 'warm' ? 'warm' : 'cold');
 
-export function LeadsTab({ data, notify, refresh, initialQ = '' }: { data: Overview; notify: (k: 'ok' | 'bad', t: string) => void; refresh: () => Promise<void>; initialQ?: string }) {
+export function LeadsTab({ data, notify, refresh, initialQ = '', onConversation }: { data: Overview; notify: (k: 'ok' | 'bad', t: string) => void; refresh: () => Promise<void>; initialQ?: string; onConversation?: (key: string) => void }) {
   const [filter, setFilter] = useState('');
   const [q, setQ] = useState(initialQ);
   const [rows, setRows] = useState<LeadRow[] | null>(null);
@@ -89,7 +89,7 @@ export function LeadsTab({ data, notify, refresh, initialQ = '' }: { data: Overv
           </div>
         ) : <Empty icon="inbox" title={filter || q ? 'Nobody matches' : 'No leads yet'}>{filter || q ? 'Try another filter.' : 'Connect your leads sheet on the Journey tab, or send leads to the webhook (Channels & API).'}</Empty>}
       </section>
-      {open && <LeadPanel leadKey={open} onClose={() => setOpen(null)} notify={notify} onChanged={async () => { await load(); await refresh(); }} canManage={data.canManage} />}
+      {open && <LeadPanel leadKey={open} onClose={() => setOpen(null)} notify={notify} onChanged={async () => { await load(); await refresh(); }} canManage={data.canManage} onConversation={onConversation} />}
       {cleanup && <Cleanup onClose={() => setCleanup(false)} notify={notify} onDone={async () => { await load(); await refresh(); }} />}
       {give && <GiveToAdvisor programmes={data.programmes} onClose={() => setGive(false)} notify={notify} onDone={async () => { await load(); await refresh(); }} />}
     </div>
@@ -197,7 +197,7 @@ interface LeadDetail {
   points?: { items: { label: string; points: number; kind: string }[]; other: number; score: number };
 }
 
-function LeadPanel({ leadKey, onClose, notify, onChanged, canManage }: { leadKey: string; onClose: () => void; notify: (k: 'ok' | 'bad', t: string) => void; onChanged: () => Promise<void>; canManage: boolean }) {
+function LeadPanel({ leadKey, onClose, notify, onChanged, canManage, onConversation }: { leadKey: string; onClose: () => void; notify: (k: 'ok' | 'bad', t: string) => void; onChanged: () => Promise<void>; canManage: boolean; onConversation?: (key: string) => void }) {
   const [d, setD] = useState<LeadDetail | null>(null);
   const load = useCallback(async () => {
     const r = await fetch(`/api/nurture?lead=${encodeURIComponent(leadKey)}`, { cache: 'no-store' });
@@ -232,6 +232,7 @@ function LeadPanel({ leadKey, onClose, notify, onChanged, canManage }: { leadKey
             </dl>
           </div>
           {said && <blockquote className="nu-said"><Icon name="chat" size={13} /> “{said.slice(0, 400)}”</blockquote>}
+          {onConversation && <button type="button" className="btn btn-sm btn-outline" onClick={() => { onClose(); onConversation(leadKey); }}><Icon name="chat" size={13} /> See the whole conversation</button>}
           {d.points && <Points p={d.points} />}
           <div className="nu-lead-cols">
             <div>

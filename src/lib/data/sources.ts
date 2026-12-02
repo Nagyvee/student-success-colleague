@@ -527,6 +527,8 @@ async function readDialerSource(source: DataSource, tenantId: string): Promise<R
           back_for_nurturing_at: new Date().toISOString(),
         };
         for (const [k, v] of Object.entries(fresh)) setRecordField(source.id, rec.key, k, v);
+        const { noteJourney } = await import('@/lib/nurture/journey');
+        noteJourney(source.id, rec.key, { dir: 'note', ch: 'dialer', title: 'Back for nurturing: the sales team moved them to a nurturing stage' });
         const { log } = await import('@/lib/engine/store');
         log('system', 'info', `${rec.name} is back for nurturing (moved to a nurturing stage in the dialer): Thuso starts again with them.`, { dept: 'admissions' });
         events.push({ source, record: getRecord(source.id, rec.key) || out.record, kind: 'added', changed: [] });
@@ -544,7 +546,9 @@ async function readDialerSource(source: DataSource, tenantId: string): Promise<R
     const left = !steady ? [] : listRecords(source.id).filter((x) => !seen.has(x.key) && x.fields.dialer_row_id && x.fields.qualified !== 'yes' && x.fields.dialer_left !== 'yes');
     if (left.length) {
       const { stopRunsFor } = await import('@/lib/engine/agentRuns');
+      const { noteJourney } = await import('@/lib/nurture/journey');
       for (const x of left) {
+        noteJourney(source.id, x.key, { dir: 'note', ch: 'dialer', title: 'Taken over by the sales team in the dialer: Thuso stops nurturing' });
         setRecordField(source.id, x.key, 'dialer_left', 'yes');
         setRecordField(source.id, x.key, 'status', 'with sales');
         stopRunsFor(x.email, x.key, `${x.name} is no longer waiting for Thuso in the dialer (the team took them over), so nurturing stops.`);

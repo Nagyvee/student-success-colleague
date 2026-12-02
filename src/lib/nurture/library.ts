@@ -6,6 +6,7 @@ import { getResource, leadAudience, pickResources, bankKnowledge, SHAREABLE } fr
 import { leadProgramme, programmeList } from './programmes';
 import { leadProfile } from './profile';
 import { trackUrl } from './track';
+import { noteJourney } from './journey';
 import type { VoucherOffer } from './types';
 import { dateText, expiresFor, getOffer, issueVoucher, listOffers, offerLive, reminderMessage, valueText, voucherVars } from './vouchers';
 import { liveAllowed } from '@/lib/email/pause';
@@ -433,6 +434,7 @@ export async function sendLibraryMessage(input: {
     out.push(m.error ? `email failed (${m.error})` : m.delivery === 'smtp' ? 'email sent' : 'email kept in the Inbox (sending paused)');
     if (!m.error) delivered++;
     else mailError = m.error;
+    if (!input.test) noteJourney(rec.sourceId, rec.key, { dir: 'out', ch: 'email', title: r.subject, text: mergeText(msg.body, { ...leadVars(rec, input.sender.name), ...(voucher ? voucherVars(voucher, voucher.offer) : {}) }), status: m.error ? 'failed' : m.delivery === 'smtp' ? 'sent' : 'kept', ...(m.error ? { detail: m.error } : {}), by: input.sender.name, ref: msg.id });
   }
   if (!input.test && (channel === 'whatsapp' || channel === 'email_whatsapp') && rec.phone) {
     const tid = currentTenantId();
@@ -449,6 +451,7 @@ export async function sendLibraryMessage(input: {
         : { ok: false, detail: 'WhatsApp is not connected (Channels & API)' };
     if (!byRules || !out.length) out.push(`WhatsApp: ${w.detail}`);
     if (w.ok) delivered++;
+    if (!byRules) noteJourney(rec.sourceId, rec.key, { dir: 'out', ch: 'whatsapp', title: msg.name, text: r.whatsapp, status: w.ok ? 'sent' : 'failed', ...(w.ok ? {} : { detail: w.detail }), by: input.sender.name, ref: msg.id });
   }
   if (!out.length) return { ok: false, detail: 'No email or phone number for this lead.' };
   if (input.test) return { ok: delivered > 0, detail: out.join('; '), mailId };

@@ -536,3 +536,47 @@ test('a voucher that ends soon: a reminder 3 days before and on its last day, on
   assert.ok(b.reminded?.soon, 'and it is not tried again');
   assert.equal(v.voucherReminders().sent, 1);
 }));
+
+test('a lead\'s whole conversation, in order: what went (and how), what they wrote back, what they did, what happened around them', () => T(async () => {
+  const j = await import('../src/lib/nurture/journey');
+  const { dispatchReply } = await import('../src/lib/engine/agentTriggers');
+  const L = m.src.LEADS_SOURCE_ID;
+  // The voucher reminder above went by email (kept in the Inbox here: no mail server in the tests).
+  const reminded = j.loggedFor(L, 'vouch1@example.com');
+  const mail = reminded.find((e) => e.dir === 'out')!;
+  assert.equal(mail.ch, 'email');
+  assert.match(mail.title, /^Lindiwe, your voucher is valid until/);
+  assert.match(mail.text!, /^Hi Lindiwe,\n\nA quick reminder: the voucher in your name, R 500 off the registration fee/);
+  assert.equal(mail.status, 'kept');
+  assert.ok(mail.by, 'who sent it');
+  assert.ok(reminded.some((e) => e.dir === 'note' && /^Voucher MEL-/.test(e.title)), 'the voucher they were given');
+
+  // They write back: on their journey as a message from them.
+  await dispatchReply('vouch1@example.com', 'Can I still use it next week?', 'Lindiwe', { subject: 'Re: your voucher' });
+  const back = j.loggedFor(L, 'vouch1@example.com').at(-1)!;
+  assert.deepEqual([back.dir, back.ch, back.title, back.text], ['in', 'email', 'Re: your voucher', 'Can I still use it next week?']);
+
+  // A message that waited for approval and then went: shown once, as sent.
+  const key = 'journey@example.com';
+  m.rec.upsertRecord(L, { key, name: 'Journey Person', email: key, phone: '', fields: { platform: 'ig' } });
+  j.noteJourney(L, key, { dir: 'out', ch: 'email', title: 'A personal note', text: 'Hi', status: 'waiting', by: 'Zinhle', ref: 'run_1' });
+  j.noteJourney(L, key, { dir: 'out', ch: 'email', title: 'A personal note', text: 'Hi', status: 'sent', by: 'Zinhle', ref: 'run_1' });
+  j.noteJourney(L, key, { dir: 'did', ch: 'email', title: 'Opened the email', ref: 'run_1' });
+  j.noteJourney(L, key, { dir: 'out', ch: 'whatsapp', title: 'Another', status: 'waiting', by: 'Zinhle', ref: 'run_2' });
+  const rec = m.rec.getRecord(L, key)!;
+  const shown = j.journeyShown(rec, 'Instagram ads');
+  assert.deepEqual(shown.map((e) => `${e.dir}:${e.status || ''}:${e.title}`), [
+    'note::Came in from Instagram ads', 'out:sent:A personal note', 'did::Opened the email', 'out:waiting:Another',
+  ]);
+
+  // A lead from before the log: what their record says, marked as such.
+  m.rec.upsertRecord(L, { key: 'before@example.com', name: 'From Before', email: 'before@example.com', phone: '', fields: {} });
+  m.rec.appendConversation(L, 'before@example.com', 'us', 'WhatsApp: the quiz nudge', 'Naledi');
+  m.rec.appendConversation(L, 'before@example.com', 'them', 'Yes please send it');
+  m.rec.setRecordField(L, 'before@example.com', 'nurture_sent', 'msg_a|msg_b');
+  m.rec.setRecordField(L, 'before@example.com', 'nurture_seen', 'open:msg_a:open|click:msg_a:call');
+  const old = j.journeyShown(m.rec.getRecord(L, 'before@example.com')!);
+  assert.ok(old.filter((e) => !/^Came in/.test(e.title)).every((e) => e.earlier), 'all from their record');
+  assert.deepEqual(old.filter((e) => e.dir === 'out' || e.dir === 'in').map((e) => `${e.dir}:${e.ch}`), ['out:whatsapp', 'in:thuso']);
+  assert.ok(old.some((e) => e.title === 'Their record, in all: 2 saved messages sent, 1 opened, 1 link clicked'));
+}));

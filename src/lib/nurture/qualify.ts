@@ -10,6 +10,7 @@ const log: typeof storeLog = (actor, level, text, extra = {}) => storeLog(actor,
 import { leadProgramme } from './programmes';
 import { leadProfile } from './profile';
 import { UNKNOWN_CHANNEL, leadChannel } from './channel';
+import { noteJourney } from './journey';
 
 /* A qualified lead goes to the people who close.
  *
@@ -224,6 +225,7 @@ export async function giveInDialer(sourceId: string, key: string, o: { assignTo:
   const brief = leadBrief(rec, { reason: 'hot' }, `Thuso sent: ${rec.name} has ${rec.fields.engagement_score || '0'} points and has not said yes yet. ${o.by} chose them for ${o.to} (${o.why}). Call to help them decide.`);
   const r = await handOverInDialer(s, rec, { notes: brief, sourceDetail: `Thuso sent: ${o.why}, chosen by ${o.by}`, qualifiedAt: new Date().toISOString(), assignTo: o.assignTo });
   const words = await noteHandOver(sourceId, key, r);
+  noteJourney(sourceId, key, { dir: 'note', ch: 'dialer', title: r.ok && r.assigned?.id === o.assignTo ? `${o.by} gave them to ${o.to} in the dialer` : `${o.by} chose them for ${o.to}: ${words}`, detail: o.why, by: o.by });
   if (r.ok) {
     setRecordField(sourceId, key, 'dialer_sent_to', o.to);
     setRecordField(sourceId, key, 'dialer_sent_by', o.by);
@@ -421,6 +423,7 @@ export async function qualifyLead(sourceId: string, key: string, q: QualifyInput
     stopRunsFor(rec.email, rec.key, `${rec.name} ${QUALIFY_REASON[q.reason].said}: handed to the sales team, so the nurturing emails stop.`, q.keepRunId);
   }
   log('system', 'dispatch', `${preview ? '[preview] ' : ''}${rec.name} ${QUALIFY_REASON[q.reason].said} (${leadChannel(f)}). Qualified: Discord ${discord}; dialer ${dialer}${assignee ? `, assigned to ${assignee.name}` : ''}.`);
+  noteJourney(sourceId, key, { dir: 'note', ch: 'dialer', title: `Qualified: ${QUALIFY_REASON[q.reason].said}`, detail: `Dialer: ${dialer}${assignee ? `, with ${assignee.name}` : ''}`, ...(q.note ? { text: q.note } : {}) });
   return { qualified: true, alreadyQualified: already, discord, dialer, brief };
 }
 
@@ -434,6 +437,7 @@ async function closedByTeam(rec: DataRecord, q: QualifyInput): Promise<QualifyRe
     stopRunsFor(rec.email, rec.key, `${rec.name} was closed by the sales team in the dialer (${stage}), so the nurturing messages stop.`, q.keepRunId);
   }
   log('system', 'info', `${rec.name} ${QUALIFY_REASON[q.reason].said}, but the sales team closed them in the dialer (${stage}): left there, not handed over again.`);
+  noteJourney(rec.sourceId, rec.key, { dir: 'note', ch: 'dialer', title: `${QUALIFY_REASON[q.reason].said[0].toUpperCase()}${QUALIFY_REASON[q.reason].said.slice(1)}, but the sales team had closed them (${stage}): not handed over` });
   return { qualified: false, alreadyQualified: f.qualified === 'yes', closed: true, discord: 'not sent: closed by the sales team', dialer: `left in ${stage} in the dialer: closed by the sales team`, brief: leadBrief(rec, q) };
 }
 

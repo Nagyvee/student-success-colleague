@@ -9,6 +9,7 @@ import { matchesAll } from '@/lib/data/conditions';
 import { currentTenantId } from '@/lib/auth/tenantContext';
 import { getTenantIntegrations } from '@/lib/auth/accounts';
 import { listCustomAgents, listOffices } from './offices';
+import { noteJourney } from '@/lib/nurture/journey';
 
 /* What starts an agent.
  *
@@ -195,7 +196,10 @@ async function standingBeforeAnswering(recs: Pick<DataRecord, 'sourceId' | 'key'
 
 export async function dispatchReply(email: string, text: string, name?: string, meta: { messageId?: string; subject?: string; manual?: boolean } = {}): Promise<number> {
   const recs = findRecordsByEmail(email);
-  for (const r of recs) appendConversation(r.sourceId, r.key, 'them', text);
+  for (const r of recs) {
+    appendConversation(r.sourceId, r.key, 'them', text);
+    noteJourney(r.sourceId, r.key, { dir: 'in', ch: 'email', title: meta.subject || 'An email', text });
+  }
   noteReply(email, text, (field, value) => {
     for (const r of recs) setRecordField(r.sourceId, r.key, field, value);
   });
@@ -230,6 +234,7 @@ export async function dispatchWhatsAppReply(rec: DataRecord, text: string, meta:
   // Looked at before anything is noted, so trying again never notes it twice.
   if (can && wfs.some((w) => hasActiveRun(w.id, rec.key))) return 'busy';
   appendConversation(rec.sourceId, rec.key, 'them', text);
+  noteJourney(rec.sourceId, rec.key, { dir: 'in', ch: 'whatsapp', title: 'WhatsApp', text, ts: meta.at || undefined });
   noteReply(rec.email, text, (field, value) => { setRecordField(rec.sourceId, rec.key, field, value); }, rec.key);
   const { noteEngagement } = await import('@/lib/nurture/track');
   await noteEngagement({ t: currentTenantId(), s: rec.sourceId, k: rec.key, m: `reply_${meta.at.toString(36)}`, x: 'reply' }, 'reply').catch(() => null);

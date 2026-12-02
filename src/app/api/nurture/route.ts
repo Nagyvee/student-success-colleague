@@ -32,6 +32,7 @@ import { buildSampleJourney } from '@/lib/nurture/sample';
 import { deleteMedia, listMedia, mediaUrl, updateMedia } from '@/lib/nurture/media';
 import { cancelVoucher, deleteOffer, listOffers, listVouchers, redeemVoucher, remindersComing, saveOffer, saveVoucherReminders, setOfferStatus, voucherReminders } from '@/lib/nurture/vouchers';
 import { previewReminder } from '@/lib/nurture/library';
+import { journeyShown } from '@/lib/nurture/journey';
 import { dialerConnection, dialerTeam } from '@/lib/nurture/qualify';
 import { MAX_GIVE, giveToAdvisor, salesCandidates, type SalesPick } from '@/lib/nurture/toSales';
 
@@ -62,6 +63,33 @@ function leadRow(r: DataRecord) {
     firstSeenAt: r.firstSeenAt, lastEngagedAt: f.last_engaged_at || '',
     qualified: f.qualified === 'yes', channel: leadChannel(f), dialer: f.dialer_status || '', assignedTo: f.dialer_assigned_to || '',
     inDialer: f.dialer_in === 'yes' || /^(moved|already|added)/.test(f.dialer_status || ''), dialerStage: f.dialer_stage || '',
+  };
+}
+
+const shownJourney = (rec: DataRecord) => journeyShown(rec, leadChannel(rec.fields));
+
+/** One line in the Conversations list: the latest moment, and what is in the journey. Null for someone Thuso never reached. */
+function journeyRow(rec: DataRecord) {
+  const f = rec.fields;
+  const events = shownJourney(rec);
+  const talk = events.filter((e) => e.dir === 'out' || e.dir === 'in');
+  if (!talk.length && !events.some((e) => e.dir === 'did')) return null;
+  const last = [...events].reverse().find((e) => e.dir === 'out' || e.dir === 'in' || e.dir === 'did') || events[events.length - 1];
+  const lastIn = [...events].reverse().find((e) => e.dir === 'in');
+  const lastOut = [...events].reverse().find((e) => e.dir === 'out' && e.status !== 'waiting');
+  const row = leadRow(rec);
+  return {
+    key: rec.key, name: rec.name, email: rec.email, phone: rec.phone, stage: stageOf(row), score: row.score, programme: row.programme,
+    last: { ts: last.ts, dir: last.dir, ch: last.ch, title: last.title, text: (last.text || '').replace(/\s+/g, ' ').slice(0, 140), by: last.by || '' },
+    emails: talk.filter((e) => e.dir === 'out' && e.ch === 'email').length,
+    whatsapps: talk.filter((e) => e.ch === 'whatsapp').length,
+    replies: talk.filter((e) => e.dir === 'in').length,
+    waiting: events.filter((e) => e.status === 'waiting').length,
+    failed: events.filter((e) => e.status === 'failed').length,
+    // They wrote last, and nothing has gone back yet.
+    unanswered: Boolean(lastIn && (!lastOut || lastOut.ts < lastIn.ts)),
+    advisor: f.dialer_in === 'yes' || f.dialer_left === 'yes' ? f.dialer_assigned_to || 'the sales team' : '',
+    closed: f.dialer_closed === 'yes',
   };
 }
 
@@ -190,6 +218,34 @@ export async function GET(req: Request) {
         .sort((a, b) => b.score - a.score || b.firstSeenAt - a.firstSeenAt)
         .slice(0, 300);
       return NextResponse.json({ leads: rows, counts });
+    }
+
+    // Conversations: everyone Thuso has been in touch with, the latest first; one lead's whole journey.
+    if (url.searchParams.get('journeys')) {
+      const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+      const want = url.searchParams.get('filter') || '';
+      const rows = listRecords(LEADS_SOURCE_ID)
+        .filter((r) => r.fields.preview !== 'yes' && r.fields.imported_quietly !== 'yes')
+        .filter((r) => !q || `${r.name} ${r.email} ${r.phone}`.toLowerCase().includes(q))
+        .map((r) => journeyRow(r))
+        .filter((x): x is NonNullable<typeof x> => Boolean(x))
+        .filter((x) => !want || (want === 'replied' ? x.replies > 0 : want === 'whatsapp' ? x.whatsapps > 0 : want === 'waiting' ? x.waiting > 0 : want === 'failed' ? x.failed > 0 : want === 'advisor' ? Boolean(x.advisor) : true))
+        .sort((a, b) => b.last.ts - a.last.ts);
+      return NextResponse.json({ rows: rows.slice(0, 200), total: rows.length });
+    }
+    const journeyKey = url.searchParams.get('journey');
+    if (journeyKey) {
+      const rec = getRecord(LEADS_SOURCE_ID, journeyKey);
+      if (!rec) return NextResponse.json({ error: 'No such lead.' }, { status: 404 });
+      const f = liveFields(rec);
+      return NextResponse.json({
+        lead: leadRow(rec),
+        events: shownJourney(rec),
+        about: {
+          cameFrom: leadChannel(f), advisor: f.dialer_assigned_to || '', dialerStage: f.dialer_stage || '', withAdvisor: f.with_advisor === 'yes', closed: f.dialer_closed === 'yes',
+          voucher: f.voucher_code ? `${f.voucher_code} · ${f.voucher_value || ''}${f.voucher_expires ? ` · until ${f.voucher_expires}` : ''}` : '',
+        },
+      });
     }
 
     const leadKey = url.searchParams.get('lead');

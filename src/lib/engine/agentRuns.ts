@@ -22,6 +22,7 @@ import { ESCALATION_LABEL, escalationTo, escalationType } from '@/lib/escalation
 import { bumpStat } from '@/lib/nurture/store';
 import { conversationText, leadEmailExtras, liveOffersText } from '@/lib/nurture/library';
 import { offersText } from '@/lib/nurture/vouchers';
+import { noteJourney } from '@/lib/nurture/journey';
 import { describeCondition, evalRule, isoDate } from '@/lib/data/conditions';
 import { briefTeam, doTask, fallbackMessage, judge, reviseMessage, writeMessage, type DraftMessage, type MindContext } from '@/lib/ai/agentMind';
 import { personalEmail, sendMail, sendManyChat, sendWhatsApp, unsubscribeHeaders, workflowEmail } from '@/lib/email/send';
@@ -632,6 +633,7 @@ function holdForApproval(run: AgentRun, msg: Pick<CheckInMessage, 'subject' | 'b
     workflowId: run.workflowId, workflowName: `${run.departmentName} · ${run.agentName}`, triggerKind: run.trigger,
     intervalHours: 0, repeatForever: false, maxAttempts: null, createdAt: Date.now(), status: 'pending',
   });
+  noteJourney(run.record.sourceId, run.record.key, { dir: 'out', ch: channel === 'whatsapp' ? 'whatsapp' : 'email', title: msg.subject, text: `${msg.body}${msg.ask ? `\n\n${msg.ask}` : ''}`, status: 'waiting', by: run.agentName, ref: run.id });
   run.status = 'awaiting_approval';
 }
 
@@ -652,6 +654,9 @@ async function deliver(run: AgentRun, step: AgentStep | null, draft: DraftMessag
   // A reply to their email stays in the same thread.
   const replyTo = run.vars._reply_msgid || '';
   const threadSubject = replyTo && run.vars._reply_subject ? (/^re:/i.test(run.vars._reply_subject) ? run.vars._reply_subject : `Re: ${run.vars._reply_subject}`) : '';
+  // Each message, as it went (or did not), in the lead's journey (the Conversations tab).
+  const journey = (e: { ch: 'email' | 'whatsapp'; title: string; text: string; status: 'sent' | 'kept' | 'failed'; detail?: string }) =>
+    noteJourney(run.record.sourceId, run.record.key, { dir: 'out', by: run.agentName, ref: run.id, ...e });
   // The answer to a WhatsApp goes back on WhatsApp while its 24 hours last; after that, by email.
   let waAnswered = false;
   if (run.vars._wa_id && Number(leadRec?.fields.whatsapp_stopped_at || 0) >= Number(run.vars._wa_at || 0) && leadRec?.fields.whatsapp_stopped_at) {
@@ -664,6 +669,7 @@ async function deliver(run: AgentRun, step: AgentStep | null, draft: DraftMessag
     sent.push(`WhatsApp: ${r.detail}`);
     waAnswered = true;
     if (r.ok) delivered++;
+    journey({ ch: 'whatsapp', title: 'WhatsApp answer', text: `${draft.body}${draft.ask ? `\n\n${draft.ask}` : ''}`, status: r.ok ? 'sent' : 'failed', ...(r.ok ? {} : { detail: r.detail }) });
   }
   if ((channel !== 'whatsapp' || (waAnswered && !delivered)) && run.record.email) {
     const mailInput = { recipientName: run.record.name, subject: draft.subject, body: draft.body, ask: draft.ask, agentName: run.agentName, officeName: run.departmentName, extraHtml: extras?.cardsHtml, extra: extras ? { footer: extras.footer, pixel: extras.pixel } : undefined };
@@ -672,6 +678,7 @@ async function deliver(run: AgentRun, step: AgentStep | null, draft: DraftMessag
     const m = await sendMail({ dept: run.departmentId || undefined, to: run.record.email, toName: run.record.name, subject: threadSubject || mail.subject, html: mail.html, text: mail.text, link: null, taskId: run.id, deliverableId, ...(replyTo ? { inReplyTo: replyTo } : {}), ...(extras ? { fromName: run.agentName, headers: unsubscribeHeaders(extras.unsub) } : {}) });
     sent.push(m.error ? `email failed (${m.error})` : m.delivery === 'smtp' ? 'email sent' : 'email saved to the Inbox (Safe Test Mode)');
     if (!m.error) delivered++;
+    journey({ ch: 'email', title: threadSubject || mail.subject, text: `${draft.body}${draft.ask ? `\n\n${draft.ask}` : ''}`, status: m.error ? 'failed' : m.delivery === 'smtp' ? 'sent' : 'kept', ...(m.error ? { detail: m.error } : {}) });
   }
   if (!waAnswered && (channel === 'whatsapp' || channel === 'email_whatsapp') && run.record.phone) {
     const ti = getTenantIntegrations(currentTenantId());
@@ -688,6 +695,7 @@ async function deliver(run: AgentRun, step: AgentStep | null, draft: DraftMessag
         : { ok: false, detail: 'WhatsApp is not connected (Channels & API)' };
     if (!byRules || !sent.length) sent.push(`WhatsApp: ${r.detail}`);
     if (r.ok) delivered++;
+    if (!byRules) journey({ ch: 'whatsapp', title: draft.subject, text, status: r.ok ? 'sent' : 'failed', ...(r.ok ? {} : { detail: r.detail }) });
   }
   if (!sent.length) sent.push('nothing sent: no email or phone for this channel');
   bump('dispatched');
@@ -717,6 +725,7 @@ export async function onAgentApproval(runId: string, approved: boolean, delivera
     } else {
       addLog(run, null, 'info', `A person decided not to send "${c.subject}". It was skipped; the journey carries on.`);
       if (deliverable) upsertDeliverable({ ...deliverable, status: 'rejected' });
+      noteJourney(run.record.sourceId, run.record.key, { dir: 'note', ch: 'thuso', title: `Not sent: a person decided against "${c.subject}"`, ref: run.id });
     }
     run.status = 'running';
     saveRun(run);
@@ -724,6 +733,7 @@ export async function onAgentApproval(runId: string, approved: boolean, delivera
     return;
   }
   if (!approved) {
+    noteJourney(run.record.sourceId, run.record.key, { dir: 'note', ch: 'thuso', title: `Not sent: a person decided against "${c?.subject || 'the message'}"`, ref: run.id });
     addLog(run, null, 'info', 'A person decided not to send the message. The run stops here.');
     finish(run, 'stopped', 'Stopped by a person.');
     return;

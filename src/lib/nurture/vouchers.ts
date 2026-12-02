@@ -8,6 +8,7 @@ import { getTenantIntegrations } from '@/lib/auth/accounts';
 import { currentTenantId } from '@/lib/auth/tenantContext';
 import { liveAllowed } from '@/lib/email/pause';
 import { log as storeLog } from '@/lib/engine/store';
+import { noteJourney } from './journey';
 
 /** Lead nurturing is Admissions' work: its activity shows on that floor. */
 const log: typeof storeLog = (actor, level, text, extra = {}) => storeLog(actor, level, text, { dept: 'admissions', ...extra });
@@ -93,6 +94,7 @@ export function issueVoucher(o: VoucherOffer, rec: Pick<DataRecord, 'key' | 'sou
       o.stats.issued++;
       offerDoc.save();
       log('system', 'approve', `Voucher ${v.code} (${valueText(o)} ${o.appliesTo}) given to ${rec.name}, valid until ${dateText(v.expiresAt)}.`);
+      noteJourney(rec.sourceId, rec.key, { dir: 'note', ch: 'thuso', title: `Voucher ${v.code}: ${valueText(o)} ${o.appliesTo}`, detail: `Valid until ${dateText(v.expiresAt)}` });
     }
   }
   // On the record, so agents and messages can mention it.

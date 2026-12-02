@@ -11,6 +11,7 @@ import { accountTrouble, manychat, type McContact } from '@/lib/messaging/manych
 import { leadProgramme } from './programmes';
 import { videoFor } from './video';
 import { signTrack } from './track';
+import { noteJourney } from './journey';
 import { LEAD_TAG, isChattingTag, isStopTag, tagList } from './waTags';
 
 /* WhatsApp follow-ups: a few, where email is not enough.
@@ -201,6 +202,7 @@ async function sendTo(mc: ReturnType<typeof manychat>, rec: DataRecord, kind: Wa
   } else {
     appendConversation(rec.sourceId, rec.key, 'us', `WhatsApp: ${WA_NAME[kind]}`, 'Naledi');
   }
+  if (out.result !== 'account') noteJourney(rec.sourceId, rec.key, { dir: 'out', ch: 'whatsapp', title: `WhatsApp: ${WA_NAME[kind]}`, by: 'Naledi', status: out.result === 'failed' ? 'failed' : 'sent', ...(out.result === 'sent' ? {} : { detail: out.detail }) });
   set('whatsapp_result', `${kind}: ${out.result}${out.result === 'sent' ? '' : ` (${out.detail})`}`.slice(0, 200));
   return out;
 }
