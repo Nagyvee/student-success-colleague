@@ -48,7 +48,14 @@ export function readIncoming(body: Record<string, unknown>): Incoming | null {
 }
 
 /** Keeps a message until they have stopped typing. The same text again within seconds is a repeat delivery, not a second message. */
+/** When ManyChat last passed on something a lead typed (0: never), so the team can see WhatsApp replies are arriving. */
+const seen = tenantDoc<{ lastAt: number }>('whatsapp-inbox-seen', () => ({ lastAt: 0 }));
+export function lastWhatsAppReply(tenantId = currentTenantId()): number {
+  return seen.get(tenantId).lastAt || 0;
+}
+
 export function receive(m: Incoming, tenantId = currentTenantId(), now = Date.now()): boolean {
+  seen.set({ lastAt: now }, tenantId);
   const all = inbox.get(tenantId);
   const text = m.text || NOT_TEXT;
   const chat = all[m.id];

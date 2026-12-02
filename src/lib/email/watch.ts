@@ -191,6 +191,13 @@ export async function checkReplies(tenantId = currentTenantId(), opts: { force?:
             const { noteReply } = await import('@/lib/engine/agentRuns');
             const { setRecordField } = await import('@/lib/data/records');
             noteReply(email, text, (f, v) => { for (const r of findRecordsByEmail(email)) setRecordField(r.sourceId, r.key, f, v); });
+            // And in their conversation, so the team sees what they wrote.
+            const { appendConversation } = await import('@/lib/data/records');
+            const { noteJourney } = await import('@/lib/nurture/journey');
+            for (const r of findRecordsByEmail(email)) {
+              appendConversation(r.sourceId, r.key, 'them', text);
+              noteJourney(r.sourceId, r.key, { dir: 'in', ch: 'email', title: subject || 'An email', text, detail: 'Left for a person: many replies today' });
+            }
             note(st, { ts: Date.now(), from: name || email, subject, action: 'kept for a person (many replies today)' });
             log('system', 'info', `${name || email} has written ${times.length + 1} times today: the agents leave this one for a person.`);
             continue;

@@ -33,6 +33,7 @@ import { deleteMedia, listMedia, mediaUrl, updateMedia } from '@/lib/nurture/med
 import { cancelVoucher, deleteOffer, listOffers, listVouchers, redeemVoucher, remindersComing, saveOffer, saveVoucherReminders, setOfferStatus, voucherReminders } from '@/lib/nurture/vouchers';
 import { previewReminder } from '@/lib/nurture/library';
 import { journeyShown } from '@/lib/nurture/journey';
+import { lastWhatsAppReply } from '@/lib/nurture/waReplies';
 import { dialerConnection, dialerTeam } from '@/lib/nurture/qualify';
 import { MAX_GIVE, giveToAdvisor, salesCandidates, type SalesPick } from '@/lib/nurture/toSales';
 
@@ -179,6 +180,7 @@ function overview(manager: boolean, role: string) {
     liveOutreach: liveAllowed(ti.liveOutreachEnabled),
     recent: rows.sort((a, b) => b.firstSeenAt - a.firstSeenAt).slice(0, 8),
     replies: watchStatus(),
+    waLastReply: lastWhatsAppReply(),
     offers: listOffers(),
     vouchers: listVouchers().slice(0, 300),
     voucherReminders: { ...voucherReminders(), coming: remindersComing() },
@@ -234,8 +236,10 @@ export async function GET(req: Request) {
       return NextResponse.json({ rows: rows.slice(0, 200), total: rows.length });
     }
     const journeyKey = url.searchParams.get('journey');
-    if (journeyKey) {
-      const rec = getRecord(LEADS_SOURCE_ID, journeyKey);
+    // The conversation with whoever an email in the Inbox went to (found by their address).
+    const journeyEmail = (url.searchParams.get('journeyEmail') || '').trim().toLowerCase();
+    if (journeyKey || journeyEmail) {
+      const rec = journeyKey ? getRecord(LEADS_SOURCE_ID, journeyKey) : listRecords(LEADS_SOURCE_ID).find((r) => r.email.toLowerCase() === journeyEmail && r.fields.preview !== 'yes') || null;
       if (!rec) return NextResponse.json({ error: 'No such lead.' }, { status: 404 });
       const f = liveFields(rec);
       return NextResponse.json({

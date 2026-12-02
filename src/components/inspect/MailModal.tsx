@@ -3,13 +3,18 @@
 import { useState } from 'react';
 import type { InboxMail } from '@/lib/types';
 import Icon from '@/components/Icon';
+import { ConversationFor } from '@/components/nurture/ConversationsTab';
 
 /* An email from the Inbox, exactly as it was sent (in a sandboxed frame), with
  * the replies it got and a way to reply as the recipient, so the team can see
- * how the agents carry the conversation on. */
+ * how the agents carry the conversation on. Beside it, for a lead, the whole
+ * conversation with them: every email and WhatsApp both ways, so one email is
+ * never read on its own. */
 
 export default function MailModal({ mail: m, onClose, onInspect }: { mail: InboxMail; onClose: () => void; onInspect: (id: string) => void }) {
   const [tab, setTab] = useState<'email' | 'reply'>('email');
+  // The conversation beside the email (on a narrow screen, below it).
+  const [side, setSide] = useState(true);
   const [replyText, setReplyText] = useState('');
   const [sending, setSending] = useState(false);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
@@ -54,7 +59,7 @@ export default function MailModal({ mail: m, onClose, onInspect }: { mail: Inbox
 
   return (
     <div className="gate" onClick={onClose}>
-      <div className="gate-card mail-card" role="dialog" aria-modal="true" aria-label={m.subject} onClick={(e) => e.stopPropagation()}>
+      <div className={`gate-card mail-card${side ? ' has-convo' : ''}`} role="dialog" aria-modal="true" aria-label={m.subject} onClick={(e) => e.stopPropagation()}>
         <div className="gate-head">
           <div style={{ minWidth: 0 }}>
             <h2>{m.subject}</h2>
@@ -73,14 +78,24 @@ export default function MailModal({ mail: m, onClose, onInspect }: { mail: Inbox
             <button type="button" className={tab === 'reply' ? 'on' : ''} onClick={() => setTab('reply')}>
               <Icon name="chat" size={13} />Reply as {first}{replies.length ? <span className="badge badge-mute" style={{ marginLeft: 2 }}>{replies.length}</span> : null}
             </button>
+            <button type="button" className={`mail-convo-toggle${side ? ' on' : ''}`} onClick={() => setSide((x) => !x)} aria-pressed={side}>
+              <Icon name="list" size={13} />{side ? 'Hide' : 'Show'} the whole conversation
+            </button>
           </div>
         </div>
 
         {tab === 'email' ? (
-          <div className="gate-body mail-body">
-            {m.html
-              ? <iframe title="The email as sent" className="mail-frame" sandbox="allow-popups allow-popups-to-escape-sandbox" srcDoc={m.html} />
-              : <pre className="mail-text">{m.text}</pre>}
+          <div className={`gate-body mail-body${side ? ' mail-split' : ''}`}>
+            <div className="mail-main">
+              {m.html
+                ? <iframe title="The email as sent" className="mail-frame" sandbox="allow-popups allow-popups-to-escape-sandbox" srcDoc={m.html} />
+                : <pre className="mail-text">{m.text}</pre>}
+            </div>
+            {side && (
+              <aside className="mail-convo" aria-label={`Everything between ${m.toName || m.to} and Thuso`}>
+                <ConversationFor email={m.to} />
+              </aside>
+            )}
           </div>
         ) : (
           <div className="gate-body">

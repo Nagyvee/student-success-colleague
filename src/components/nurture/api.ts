@@ -50,6 +50,8 @@ export interface Overview {
   voucherReminders?: VoucherReminders & { coming: number };
   /** The dialer is connected and leads may be sent to it (Settings → Handoff). */
   dialerConnected?: boolean;
+  /** When ManyChat last passed on something a lead typed on WhatsApp (0: never). */
+  waLastReply?: number;
   replies: {
     configured: boolean; enabled: boolean; mailbox: string | null; lastCheck: number | null; lastError: string | null;
     handled: number; ignored: number; recent: { ts: number; from: string; subject: string; action: string }[];

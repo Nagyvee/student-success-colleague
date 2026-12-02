@@ -90,7 +90,8 @@ export default function NurtureClient() {
       </nav>
 
       {tab === 'journey' && <JourneyTab data={data} refresh={refresh} notify={notify} go={setTab} />}
-      {tab === 'conversations' && <ConversationsTab initialKey={convoKey} />}
+      {tab === 'conversations' && <ConversationsTab initialKey={convoKey} replies={data.replies} waLastReply={data.waLastReply} canManage={data.canManage}
+        onStartReading={async () => { const r = await nurturePost({ action: 'setWatch', on: true }); notify(r.error ? 'bad' : 'ok', r.error || 'Reading replies now: from this moment, what leads write back by email shows here.'); await refresh(); }} />}
       {tab === 'messages' && <MessagesTab data={data} refresh={refresh} notify={notify} onCampaign={(id) => { setCampaignFor(id); setTab('campaigns'); }} />}
       {tab === 'bank' && <BankTab data={data} refresh={refresh} notify={notify} />}
       {tab === 'leads' && <LeadsTab data={data} refresh={refresh} notify={notify} initialQ={initialQ} onConversation={openConversation} />}
