@@ -142,6 +142,11 @@ async function noteWhere(sourceId: string, key: string, w: Where, keepRunId?: st
   setRecordField(sourceId, key, 'status', next);
   setRecordField(sourceId, key, `${next}_at`, now);
   noteJourney(sourceId, key, { dir: 'note', ch: 'dialer', title: `${next === 'enrolled' ? 'Enrolled' : 'Applied'} (${w.stage || 'in the dialer'})`, ...(w.assigned_to?.name ? { by: w.assigned_to.name } : {}) });
+  // Registration paid (won): the voucher they hold is used; nobody marks it by hand.
+  if (next === 'enrolled') {
+    const { usedAtPayment } = await import('./vouchers');
+    usedAtPayment(sourceId, key, w.stage || 'Registration paid');
+  }
   // Their running journeys see it (the marketing emails stop once they applied).
   const { noteFacts } = await import('@/lib/engine/agentRuns');
   if (rec.email) noteFacts(rec.email, { status: next });

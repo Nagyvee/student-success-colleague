@@ -199,6 +199,19 @@ export function redeemVoucher(code: string, by: string): { voucher: Voucher | nu
   return { voucher: v };
 }
 
+/** They paid (Registration paid in the dialer): the voucher they hold counts as used, without anyone marking it.
+ *  The latest one still valid; one that had already expired stays expired. Returns its code, or ''. */
+export function usedAtPayment(sourceId: string, key: string, stage: string, now = Date.now()): string {
+  const v = voucherDoc.get()
+    .filter((x) => x.sourceId === sourceId && x.leadKey === key && x.status === 'issued' && !x.preview && x.expiresAt >= now)
+    .sort((a, b) => b.issuedAt - a.issuedAt)[0];
+  if (!v) return '';
+  const r = redeemVoucher(v.code, `the dialer (${stage})`);
+  if (r.error) return '';
+  noteJourney(sourceId, key, { dir: 'note', ch: 'dialer', title: `Voucher ${v.code} used: they reached ${stage} in the dialer` });
+  return v.code;
+}
+
 export function cancelVoucher(code: string): boolean {
   const v = findVoucher(code);
   if (!v || v.status !== 'issued') return false;

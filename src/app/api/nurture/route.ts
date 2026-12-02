@@ -277,10 +277,16 @@ export async function GET(req: Request) {
 // Anyone signed in may look; changing things needs an owner or admin.
 const READ_ACTIONS = new Set(['previewSegment', 'sampleJourney', 'previewLink', 'previewReminder', 'salesTeam', 'previewToSales']);
 
-/** Who to give an advisor: at least this many points, came in within so many days (0: any time), a programme, how many. */
+/** Who to give an advisor: points from a minimum to a maximum (empty: no maximum), came in within so many days (0: any time), a programme, how many. */
 function salesPickOf(body: Record<string, unknown>): SalesPick {
   const n = (v: unknown, lo: number, hi: number, d: number) => { const x = Math.round(Number(v)); return Number.isFinite(x) ? Math.max(lo, Math.min(hi, x)) : d; };
-  return { minPoints: n(body.minPoints, 0, 50, 3), days: n(body.days, 0, 365, 14), limit: n(body.limit, 1, MAX_GIVE, 40), programme: typeof body.programme === 'string' && body.programme.trim() ? body.programme.trim().slice(0, 120) : undefined };
+  const minPoints = n(body.minPoints, 0, 50, 3);
+  const max = body.maxPoints === '' || body.maxPoints === null || body.maxPoints === undefined ? undefined : n(body.maxPoints, 0, 200, 200);
+  return {
+    minPoints, ...(max !== undefined ? { maxPoints: Math.max(minPoints, max) } : {}),
+    days: n(body.days, 0, 365, 14), limit: n(body.limit, 1, MAX_GIVE, 40),
+    programme: typeof body.programme === 'string' && body.programme.trim() ? body.programme.trim().slice(0, 120) : undefined,
+  };
 }
 
 export async function POST(req: Request) {

@@ -39,7 +39,8 @@ export default function VouchersTab({ data, refresh, notify, onCampaign }: { dat
             <p className="pg-sub">
               You set up each voucher once (what it is worth, what it is for, how long it lasts, whether it can be passed on) and make it active.
               The agents decide who gets one and when (Zinhle for hot leads, Thabo when cost comes up, or you with a campaign), the system makes a unique code for each
-              person, and every code is tracked until it is used. A shared voucher brings the friend in as a new lead.
+              person, and every code is tracked until it is used. A code counts as used by itself when the person reaches Registration paid
+              in the dialer; one that runs out simply expires. A shared voucher brings the friend in as a new lead.
             </p>
           </div>
           {can && <button type="button" className="btn btn-cta" onClick={() => setEditing({ name: '', kind: 'amount', value: 500, appliesTo: 'the registration fee', expiry: { kind: 'days', days: 14 }, shareable: true, prefix: 'MEL' })}><Icon name="plus" size={14} /> New voucher</button>}
@@ -47,7 +48,7 @@ export default function VouchersTab({ data, refresh, notify, onCampaign }: { dat
         {can && (
           <div className="nu-redeem">
             <Icon name="stamp" size={15} />
-            <span>Someone used a code?</span>
+            <span>Used a code without the dialer showing it?</span>
             <input className="in" value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="MEL-THAN-7K3Q" />
             <button type="button" className="btn btn-outline btn-sm" disabled={!code.trim()} onClick={async () => { if (await act({ action: 'redeemVoucher', code }, `${code} is marked as used.`)) setCode(''); }}>Mark as used</button>
           </div>

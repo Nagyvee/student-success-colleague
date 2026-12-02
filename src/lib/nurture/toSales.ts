@@ -21,7 +21,8 @@ const log: typeof storeLog = (actor, level, text, extra = {}) => storeLog(actor,
  * Never anyone already in the dialer, closed by the team, unsubscribed,
  * applied or without a way to reach them. */
 
-export interface SalesPick { minPoints: number; days: number; programme?: string; limit: number }
+/** Who to give: points from `minPoints` up to `maxPoints` (none: no limit), came in within `days` (0: any time), a programme, how many. */
+export interface SalesPick { minPoints: number; maxPoints?: number; days: number; programme?: string; limit: number }
 
 export const MAX_GIVE = 100;
 const DONE = /^(applied|enrolled|registered|student)$/i;
@@ -36,7 +37,7 @@ export function salesCandidates(p: SalesPick, now = Date.now()): { matched: numb
   for (const r of listRecords(LEADS_SOURCE_ID)) {
     const f = r.fields;
     if (f.preview === 'yes' || f.imported_quietly === 'yes') continue;
-    if (points(r) < p.minPoints) continue;
+    if (points(r) < p.minPoints || (p.maxPoints !== undefined && points(r) > p.maxPoints)) continue;
     if (since && enquiredAt(r) < since) continue;
     if (p.programme && leadProgramme(f) !== p.programme) continue;
     if (f.opted_out === 'yes') { skipped.optedOut++; continue; }
@@ -50,8 +51,11 @@ export function salesCandidates(p: SalesPick, now = Date.now()): { matched: numb
   return { matched: pool.length, chosen: pool.slice(0, Math.max(1, Math.min(MAX_GIVE, p.limit))), skipped };
 }
 
-/** "3+ points, last 14 days, Data Science" */
-export const pickWords = (p: SalesPick) => [`${p.minPoints}+ point${p.minPoints === 1 ? '' : 's'}`, p.days > 0 ? `last ${p.days} days` : '', p.programme || ''].filter(Boolean).join(', ');
+/** "3+ points, last 14 days, Data Science"; "3 to 7 points, ..." with a maximum. */
+export const pickWords = (p: SalesPick) => [
+  p.maxPoints !== undefined ? (p.maxPoints === p.minPoints ? `${p.minPoints} point${p.minPoints === 1 ? '' : 's'}` : `${p.minPoints} to ${p.maxPoints} points`) : `${p.minPoints}+ point${p.minPoints === 1 ? '' : 's'}`,
+  p.days > 0 ? `last ${p.days} days` : '', p.programme || '',
+].filter(Boolean).join(', ');
 
 export interface GiveResult { given: number; kept: { name: string; words: string }[]; failed: { name: string; words: string }[]; to: string }
 

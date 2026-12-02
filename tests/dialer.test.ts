@@ -456,6 +456,11 @@ test('a person gives leads with points to an advisor: most points first, never a
   assert.deepEqual(c.chosen.map((r) => r.name), ['Five Points', 'Busy Elsewhere', 'Three Points'], 'the most points first; not one point, not in the dialer, not from two months ago');
   assert.ok(c.skipped.inDialer >= 1);
   assert.deepEqual(salesCandidates({ ...pick, limit: 1 }).chosen.map((r) => r.name), ['Five Points']);
+  // A range: warming up only to 4 points, so the 5-point lead stays with Thuso for now.
+  assert.deepEqual(salesCandidates({ ...pick, maxPoints: 4 }).chosen.map((r) => r.name), ['Busy Elsewhere', 'Three Points']);
+  const { pickWords } = await import('../src/lib/nurture/toSales');
+  assert.equal(pickWords({ ...pick, maxPoints: 7 }), '3 to 7 points, last 14 days');
+  assert.equal(pickWords({ ...pick, maxPoints: 3 }), '3 points, last 14 days');
 
   const posts = discordPosts.length;
   process.env.SENDING_PAUSED = 'false';
@@ -498,11 +503,13 @@ test('a voucher that ends soon: a reminder 3 days before and on its last day, on
   const { getState } = await import('../src/lib/engine/store');
   type V = import('../src/lib/nurture/types').Voucher;
   const DAY = 86_400_000;
-  const now = Date.parse('2026-12-02T08:00:00Z'); // 10:00 in South Africa
+  // 10:00 in South Africa, today (so a voucher "valid for 2.5 more days" is still valid on the real clock too).
+  const d0 = new Date();
+  const now = Date.UTC(d0.getUTCFullYear(), d0.getUTCMonth(), d0.getUTCDate(), 8, 0);
   const base: V = { code: 'MEL-TEST-AAAA', offerId: 'o', sourceId: 's', leadKey: 'k', leadName: 'n', issuedAt: now - 11 * DAY, expiresAt: now + 2.5 * DAY, status: 'issued', referred: [] };
   assert.equal(v.reminderDue(base, now), 'soon');
   assert.equal(v.reminderDue({ ...base, reminded: { soon: now } }, now), null);
-  assert.equal(v.reminderDue({ ...base, expiresAt: Date.parse('2026-12-02T21:59:00Z') }, now), 'last', 'its last day (23:59 in South Africa)');
+  assert.equal(v.reminderDue({ ...base, expiresAt: now + 13 * 3_600_000 + 59 * 60_000 }, now), 'last', 'its last day (23:59 in South Africa)');
   assert.equal(v.reminderDue({ ...base, issuedAt: now - DAY }, now), null, 'given only days before it ends: no "3 days" one');
   assert.equal(v.reminderDue({ ...base, status: 'redeemed' }, now), null);
   assert.equal(v.reminderDue({ ...base, expiresAt: now - 1 }, now), null);
@@ -525,7 +532,7 @@ test('a voucher that ends soon: a reminder 3 days before and on its last day, on
   process.env.SENDING_PAUSED = 'false';
   assert.equal(await v.pumpVoucherReminders('default', now), 0, 'off until a person switches them on');
   v.saveVoucherReminders({ on: true }, 'Nigel Virimai');
-  assert.equal(await v.pumpVoucherReminders('default', Date.parse('2026-12-02T18:00:00Z')), 0, 'never at night');
+  assert.equal(await v.pumpVoucherReminders('default', now + 10 * 3_600_000), 0, 'never at night');
   assert.equal(await v.pumpVoucherReminders('default', now), 1);
   assert.equal(await v.pumpVoucherReminders('default', now), 0, 'once');
   process.env.SENDING_PAUSED = 'true';
@@ -534,7 +541,17 @@ test('a voucher that ends soon: a reminder 3 days before and on its last day, on
   assert.match(mails('vouch1@example.com')[0].html, new RegExp(a.code));
   assert.equal(mails('paid@example.com').length, 0, 'paid in the dialer: no reminder');
   assert.ok(b.reminded?.soon, 'and it is not tried again');
+  // Registration paid in the dialer: their voucher counts as used, nobody marks it.
+  assert.equal(b.status, 'redeemed');
+  assert.equal(b.redeemedBy, 'the dialer (Registration Paid)');
+  assert.equal(m.rec.getRecord(L, 'paid@example.com')!.fields.voucher_redeemed, 'yes');
+  assert.equal(a.status, 'issued', 'not paid yet: still valid');
   assert.equal(v.voucherReminders().sent, 1);
+  // One that had already expired when they paid stays expired.
+  const late = give('late@example.com', 'Paid Late');
+  late.expiresAt = Date.now() - DAY;
+  assert.equal(v.usedAtPayment(L, 'late@example.com', 'Registration Paid'), '');
+  assert.equal(late.status, 'issued');
 }));
 
 test('a lead\'s whole conversation, in order: what went (and how), what they wrote back, what they did, what happened around them', () => T(async () => {

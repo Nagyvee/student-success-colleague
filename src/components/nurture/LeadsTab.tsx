@@ -107,6 +107,9 @@ function GiveToAdvisor({ programmes, onClose, notify, onDone }: { programmes: st
   const [teamError, setTeamError] = useState('');
   const [agentId, setAgentId] = useState('');
   const [minPoints, setMinPoints] = useState(3);
+  // Empty: no maximum.
+  const [maxPoints, setMaxPoints] = useState('');
+  const badRange = maxPoints !== '' && Number(maxPoints) < minPoints;
   const [days, setDays] = useState(14);
   const [programme, setProgramme] = useState('');
   const [limit, setLimit] = useState(40);
@@ -120,15 +123,16 @@ function GiveToAdvisor({ programmes, onClose, notify, onDone }: { programmes: st
   useEffect(() => {
     let live = true;
     const t = setTimeout(() => {
-      void nurturePost<GivePreview>({ action: 'previewToSales', minPoints, days, programme, limit }).then((r) => { if (live && !r.error) setP(r); });
+      if (badRange) { setP(null); return; }
+      void nurturePost<GivePreview>({ action: 'previewToSales', minPoints, maxPoints, days, programme, limit }).then((r) => { if (live && !r.error) setP(r); });
     }, 250);
     return () => { live = false; clearTimeout(t); };
-  }, [minPoints, days, programme, limit]);
+  }, [minPoints, maxPoints, badRange, days, programme, limit]);
 
   const agent = team?.find((a) => a.id === agentId);
   async function go() {
     setBusy(true);
-    const r = await nurturePost<GiveDone>({ action: 'giveToSales', minPoints, days, programme, limit, agentId });
+    const r = await nurturePost<GiveDone>({ action: 'giveToSales', minPoints, maxPoints, days, programme, limit, agentId });
     setBusy(false);
     if (r.error || typeof r.given !== 'number') { notify('bad', r.error || 'That did not work.'); return; }
     setDone(r as GiveDone);
@@ -141,7 +145,7 @@ function GiveToAdvisor({ programmes, onClose, notify, onDone }: { programmes: st
     <Modal title="Give leads to an advisor" sub="They go to the dialer as new leads with the person you choose, with Thuso's brief in the notes. Thuso keeps in touch with them until that person moves them on from New." onClose={onClose}
       foot={done ? <button type="button" className="btn btn-cta" onClick={onClose}>Done</button> : <>
         <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
-        <button type="button" className="btn btn-cta" disabled={busy || !agent || !p?.count} onClick={() => void go()}>{busy ? 'Sending…' : agent && p?.count ? `Give ${p.count} to ${agent.name.split(' ')[0]}` : 'Give'}</button>
+        <button type="button" className="btn btn-cta" disabled={busy || !agent || !p?.count || badRange} onClick={() => void go()}>{busy ? 'Sending…' : agent && p?.count ? `Give ${p.count} to ${agent.name.split(' ')[0]}` : 'Give'}</button>
       </>}>
       {done ? (
         <div className="nu-cleanup">
@@ -160,7 +164,10 @@ function GiveToAdvisor({ programmes, onClose, notify, onDone }: { programmes: st
             )}
           </Field>
           <Field label="How many" hint="The most points first, then the most recently active."><input className="in" type="number" min={1} max={100} value={limit} onChange={(e) => setLimit(Math.max(1, Math.min(100, Number(e.target.value) || 1)))} /></Field>
-          <Field label="At least this many points" hint="Opening 1, a click 3, their video 4, the quiz 5, a reply 6."><input className="in" type="number" min={0} max={50} value={minPoints} onChange={(e) => setMinPoints(Math.max(0, Number(e.target.value) || 0))} /></Field>
+          <Field label="Points: from" hint="Opening 1, a click 3, their video 4, the quiz 5, a reply 6. Warming up is 3 to 7, hot is 8 and up."><input className="in" type="number" min={0} max={50} value={minPoints} onChange={(e) => setMinPoints(Math.max(0, Number(e.target.value) || 0))} /></Field>
+          <Field label="Points: up to" hint={badRange ? 'Make this at least the "from" number.' : 'Leave empty for no maximum: everyone from the first number up.'}>
+            <input className="in" type="number" min={0} max={200} value={maxPoints} placeholder="No maximum" onChange={(e) => setMaxPoints(e.target.value === '' ? '' : String(Math.max(0, Number(e.target.value) || 0)))} />
+          </Field>
           <Field label="Came in">
             <select className="in" value={days} onChange={(e) => setDays(Number(e.target.value))}>
               <option value={7}>In the last 7 days</option>
@@ -170,7 +177,7 @@ function GiveToAdvisor({ programmes, onClose, notify, onDone }: { programmes: st
               <option value={0}>Any time</option>
             </select>
           </Field>
-          <Field label="Interested in" full>
+          <Field label="Interested in">
             <select className="in" value={programme} onChange={(e) => setProgramme(e.target.value)}>
               <option value="">Any programme</option>
               {programmes.map((x) => <option key={x} value={x}>{x}</option>)}
