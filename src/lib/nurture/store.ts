@@ -1,7 +1,7 @@
 import { tenantDoc } from '@/lib/engine/tenantDoc';
 import { currentTenantId } from '@/lib/auth/tenantContext';
 import type { LessonSlide } from '@/lib/types';
-import type { FitQuiz, MediaItem, NurtureCampaign, NurtureMessage, NurtureResource, NurtureStats, ProgrammeVideo, Voucher, VoucherOffer } from './types';
+import type { FitQuiz, MediaItem, NurtureCampaign, NurtureMessage, NurtureResource, NurtureStats, ProgrammeVideo, Voucher, VoucherOffer, VoucherReminders } from './types';
 
 /* Where lead nurturing keeps its things, per workspace (memory, .data/ and
  * Postgres through tenantDoc): the content bank, the message library, the
@@ -24,6 +24,8 @@ export interface NurtureMeta {
   /** Scenes made for one hot lead, by record key. */
   /** Scenes made for one lead, about one programme (they only play inside that programme's video). */
   personal?: Record<string, { slides: LessonSlide[]; createdAt: number; programme?: string }>;
+  /** Reminders that a voucher ends soon (Vouchers tab). */
+  voucherReminders?: VoucherReminders;
 }
 
 export const emptyStats = (): NurtureStats => ({ librarySends: 0, aiSends: 0, aiLines: 0, aiBuilds: 0, opens: 0, clicks: 0, quizzes: 0, videoViews: 0, optOuts: 0 });

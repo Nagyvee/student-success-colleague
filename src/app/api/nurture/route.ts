@@ -30,7 +30,10 @@ import { engagementFor, pointsOf, signTrack, type PointItem } from '@/lib/nurtur
 import { checkReplies, setWatch, watchStatus } from '@/lib/email/watch';
 import { buildSampleJourney } from '@/lib/nurture/sample';
 import { deleteMedia, listMedia, mediaUrl, updateMedia } from '@/lib/nurture/media';
-import { cancelVoucher, deleteOffer, listOffers, listVouchers, redeemVoucher, saveOffer, setOfferStatus } from '@/lib/nurture/vouchers';
+import { cancelVoucher, deleteOffer, listOffers, listVouchers, redeemVoucher, remindersComing, saveOffer, saveVoucherReminders, setOfferStatus, voucherReminders } from '@/lib/nurture/vouchers';
+import { previewReminder } from '@/lib/nurture/library';
+import { dialerConnection, dialerTeam } from '@/lib/nurture/qualify';
+import { MAX_GIVE, giveToAdvisor, salesCandidates, type SalesPick } from '@/lib/nurture/toSales';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -150,6 +153,8 @@ function overview(manager: boolean, role: string) {
     replies: watchStatus(),
     offers: listOffers(),
     vouchers: listVouchers().slice(0, 300),
+    voucherReminders: { ...voucherReminders(), coming: remindersComing() },
+    dialerConnected: Boolean(dialerConnection().url && dialerConnection().key && ti.handoff?.dialerOn),
     media: listMedia().map((m) => ({ ...m, url: mediaUrl(m) })),
   };
 }
@@ -214,7 +219,13 @@ export async function GET(req: Request) {
 }
 
 // Anyone signed in may look; changing things needs an owner or admin.
-const READ_ACTIONS = new Set(['previewSegment', 'sampleJourney', 'previewLink']);
+const READ_ACTIONS = new Set(['previewSegment', 'sampleJourney', 'previewLink', 'previewReminder', 'salesTeam', 'previewToSales']);
+
+/** Who to give an advisor: at least this many points, came in within so many days (0: any time), a programme, how many. */
+function salesPickOf(body: Record<string, unknown>): SalesPick {
+  const n = (v: unknown, lo: number, hi: number, d: number) => { const x = Math.round(Number(v)); return Number.isFinite(x) ? Math.max(lo, Math.min(hi, x)) : d; };
+  return { minPoints: n(body.minPoints, 0, 50, 3), days: n(body.days, 0, 365, 14), limit: n(body.limit, 1, MAX_GIVE, 40), programme: typeof body.programme === 'string' && body.programme.trim() ? body.programme.trim().slice(0, 120) : undefined };
+}
 
 export async function POST(req: Request) {
   return runWithSessionTenant(req, async (session) => {
@@ -301,6 +312,33 @@ export async function POST(req: Request) {
           return r.error ? bad(r.error) : NextResponse.json({ ok: true, voucher: r.voucher });
         }
         case 'cancelVoucher': return NextResponse.json({ ok: cancelVoucher(String(body.code || '')) });
+        case 'saveVoucherReminders': {
+          const x = (body.reminders || {}) as { on?: unknown; soon?: { subject?: unknown; body?: unknown }; last?: { subject?: unknown; body?: unknown } };
+          const text = (t: typeof x.soon) => (t && typeof t === 'object' ? { subject: typeof t.subject === 'string' ? t.subject : undefined, body: typeof t.body === 'string' ? t.body : undefined } : undefined);
+          const r = saveVoucherReminders({ on: typeof x.on === 'boolean' ? x.on : undefined, soon: text(x.soon), last: text(x.last) }, session.name || session.email);
+          return NextResponse.json({ ok: true, reminders: { ...r, coming: remindersComing() } });
+        }
+        case 'previewReminder': {
+          const kind = body.kind === 'last' ? 'last' : 'soon';
+          const cfg = voucherReminders();
+          const r = previewReminder(kind, { subject: typeof body.subject === 'string' ? body.subject : cfg[kind].subject, body: typeof body.body === 'string' ? body.body : cfg[kind].body });
+          return NextResponse.json({ subject: r.subject, html: r.html });
+        }
+
+        /* ── Leads given to someone in the dialer ── */
+        case 'salesTeam': {
+          const r = await dialerTeam();
+          return NextResponse.json({ team: r.team, ...(r.error ? { error: r.error } : {}) });
+        }
+        case 'previewToSales': {
+          const p = salesPickOf(body);
+          const r = salesCandidates(p);
+          return NextResponse.json({ matched: r.matched, count: r.chosen.length, sample: r.chosen.slice(0, 6).map((x) => `${x.name} (${x.fields.engagement_score || 0})`), skipped: r.skipped });
+        }
+        case 'giveToSales': {
+          const r = await giveToAdvisor({ ...salesPickOf(body), agentId: String(body.agentId || ''), by: session.name || session.email });
+          return NextResponse.json({ ok: true, ...r });
+        }
 
         /* ── Footage and music ── */
         case 'updateMedia': {

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentTrigger, MessageChannel, StepCondition } from '@/lib/types';
-import type { FitQuiz, MediaItem, NurtureCampaign, NurtureMessage, NurtureResource, NurtureStats, ProgrammeVideo, Voucher, VoucherOffer } from '@/lib/nurture/types';
+import type { FitQuiz, MediaItem, NurtureCampaign, NurtureMessage, NurtureResource, NurtureStats, ProgrammeVideo, Voucher, VoucherOffer, VoucherReminders } from '@/lib/nurture/types';
 
 /* The Lead Nurturing page's data: GET /api/nurture, polled, and one POST helper. */
 
@@ -46,6 +46,10 @@ export interface Overview {
   offers: VoucherOffer[];
   media?: (MediaItem & { url: string })[];
   vouchers: Voucher[];
+  /** Reminders that a voucher ends soon (Vouchers tab), and how many are due in the next three days. */
+  voucherReminders?: VoucherReminders & { coming: number };
+  /** The dialer is connected and leads may be sent to it (Settings → Handoff). */
+  dialerConnected?: boolean;
   replies: {
     configured: boolean; enabled: boolean; mailbox: string | null; lastCheck: number | null; lastError: string | null;
     handled: number; ignored: number; recent: { ts: number; from: string; subject: string; action: string }[];

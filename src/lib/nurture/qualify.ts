@@ -56,8 +56,9 @@ const sourceFor = (f: Record<string, string>) => { const c = leadChannel(f); ret
 
 const clean = (v: string | undefined, max = 200) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, max);
 
-/** The brief the caller reads before dialling. Facts from the record only. */
-export function leadBrief(rec: Pick<DataRecord, 'name' | 'email' | 'phone' | 'fields'>, q: QualifyInput): string {
+/** The brief the caller reads before dialling. Facts from the record only. `headline` replaces the first line
+ *  (a lead a person gave to someone has not said yes). */
+export function leadBrief(rec: Pick<DataRecord, 'name' | 'email' | 'phone' | 'fields'>, q: QualifyInput, headline?: string): string {
   const f = rec.fields;
   const programme = leadProgramme(f) || clean(f.programme || f.interest, 60) || 'not chosen yet';
   const profile: Record<string, string> = { ...leadProfile(f), ...(f.funding_said ? { funding_said: f.funding_said } : {}), ...(f.monthly_budget ? { monthly_budget: f.monthly_budget } : {}) };
@@ -68,7 +69,7 @@ export function leadBrief(rec: Pick<DataRecord, 'name' | 'email' | 'phone' | 'fi
   if (f.last_clicked) did.push(`last opened "${clean(f.last_clicked, 60)}"`);
   if (f.voucher_code) did.push(`holds voucher ${f.voucher_code}${f.voucher_value ? ` (${clean(f.voucher_value, 30)})` : ''}`);
   const lines = [
-    `Thuso qualified: ${rec.name} ${QUALIFY_REASON[q.reason].said}${q.detail ? ` (${clean(q.detail, 80)})` : ''}. ${QUALIFY_REASON[q.reason].urgency}.`,
+    headline || `Thuso qualified: ${rec.name} ${QUALIFY_REASON[q.reason].said}${q.detail ? ` (${clean(q.detail, 80)})` : ''}. ${QUALIFY_REASON[q.reason].urgency}.`,
     `Programme: ${programme}${f.track ? ` (${clean(f.track, 20)})` : ''}`,
     `Paying: ${profile.funding_said || 'not said'}${profile.pay_preference ? ` · prefers ${profile.pay_preference}` : ''}${profile.monthly_budget ? ` · budget: ${profile.monthly_budget}` : ''}`,
     `Source: ${leadChannel(f).replace(UNKNOWN_CHANNEL, 'not recorded')}${f.campaign_name ? ` · ${clean(f.campaign_name, 60)}` : ''}${f.ad_name ? ` · ${clean(f.ad_name, 60)}` : ''}`,
@@ -149,7 +150,7 @@ async function releaseInDialer(s: ReturnType<typeof handoffSettings>, rowId: str
 /** Hands a qualified lead to the sales team in the dialer (POST /api/v1/handoff): released if it waits for
  *  Thuso, added if new, back to New and given out fairly if it sat where nothing happens (voicemail, lost,
  *  an old New), left with whoever is working it otherwise. `missing` when the dialer is older than this. */
-async function handOverInDialer(s: ReturnType<typeof handoffSettings>, rec: Pick<DataRecord, 'name' | 'email' | 'phone' | 'fields'>, q: QualifyInput, brief: string, qualifiedAt: string): Promise<DialerReply> {
+async function handOverInDialer(s: ReturnType<typeof handoffSettings>, rec: Pick<DataRecord, 'name' | 'email' | 'phone' | 'fields'>, o: { phone?: string; notes: string; sourceDetail: string; qualifiedAt: string; assignTo?: string }): Promise<DialerReply> {
   const f = rec.fields;
   try {
     const res = await fetch(`${s.dialerUrl}/api/v1/handoff`, {
@@ -157,10 +158,11 @@ async function handOverInDialer(s: ReturnType<typeof handoffSettings>, rec: Pick
       headers: { Authorization: `Bearer ${s.dialerKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         row_id: f.dialer_row_id || undefined, lead_id: f.dialer_lead_id || undefined,
-        name: rec.name, phone: clean(q.phone || rec.phone, 30) || undefined, email: rec.email || undefined,
+        name: rec.name, phone: clean(o.phone || rec.phone, 30) || undefined, email: rec.email || undefined,
         source: sourceFor(f), programme: leadProgramme(f) || undefined,
-        notes: brief, source_detail: `Thuso qualified: ${QUALIFY_REASON[q.reason].said}`.slice(0, 200),
-        qualified_at: qualifiedAt,
+        notes: o.notes, source_detail: o.sourceDetail.slice(0, 200),
+        qualified_at: o.qualifiedAt,
+        ...(o.assignTo ? { assign_to: o.assignTo } : {}),
       }),
       signal: AbortSignal.timeout(25000),
       cache: 'no-store',
@@ -207,9 +209,31 @@ export async function sendToDialer(sourceId: string, key: string, q: QualifyInpu
   if (!rec) return { words: 'skipped: no such lead', reply: { ok: false, error: 'no such lead' } };
   const s = handoffSettings(tenantId);
   const qualifiedAt = rec.fields.qualified_at || new Date().toISOString();
-  let r = await handOverInDialer(s, rec, q, brief, qualifiedAt);
+  let r = await handOverInDialer(s, rec, { phone: q.phone, notes: brief, sourceDetail: `Thuso qualified: ${QUALIFY_REASON[q.reason].said}`, qualifiedAt });
   // A dialer without the hand-over yet: the older calls (release a waiting row, or add the lead).
   if (r.missing) r = rec.fields.dialer_row_id ? await releaseInDialer(s, rec.fields.dialer_row_id, q, brief) : await pushToDialer(s, rec, q, brief);
+  return { words: await noteHandOver(sourceId, key, r), reply: r };
+}
+
+/** A lead a person in Thuso gave to someone they chose ("give these 40 to Thabile"): in the dialer as a new lead
+ *  with that person, the brief in its notes. Not qualified: they have not said yes, so nothing else changes here. */
+export async function giveInDialer(sourceId: string, key: string, o: { assignTo: string; to: string; by: string; why: string }, tenantId = currentTenantId()): Promise<{ words: string; reply: DialerReply }> {
+  const rec = getRecord(sourceId, key);
+  if (!rec) return { words: 'skipped: no such lead', reply: { ok: false, error: 'no such lead' } };
+  const s = handoffSettings(tenantId);
+  const brief = leadBrief(rec, { reason: 'hot' }, `Thuso sent: ${rec.name} has ${rec.fields.engagement_score || '0'} points and has not said yes yet. ${o.by} chose them for ${o.to} (${o.why}). Call to help them decide.`);
+  const r = await handOverInDialer(s, rec, { notes: brief, sourceDetail: `Thuso sent: ${o.why}, chosen by ${o.by}`, qualifiedAt: new Date().toISOString(), assignTo: o.assignTo });
+  const words = await noteHandOver(sourceId, key, r);
+  if (r.ok) {
+    setRecordField(sourceId, key, 'dialer_sent_to', o.to);
+    setRecordField(sourceId, key, 'dialer_sent_by', o.by);
+    setRecordField(sourceId, key, 'lead_brief_sales', brief.slice(0, 1500));
+  }
+  return { words, reply: r };
+}
+
+/** What the dialer did with a lead, on their record. Returns it in words. */
+async function noteHandOver(sourceId: string, key: string, r: DialerReply): Promise<string> {
   const words = dialerWords(r);
   setRecordField(sourceId, key, 'dialer_status', words);
   setRecordField(sourceId, key, 'dialer_in', r.ok ? 'yes' : '');
@@ -226,7 +250,26 @@ export async function sendToDialer(sourceId: string, key: string, q: QualifyInpu
     setRecordField(sourceId, key, 'dialer_closed', 'yes');
     setRecordField(sourceId, key, 'sales_team_notes', teamNotesText({ stage: r.stage || null, notes: r.notes }));
   }
-  return { words, reply: r };
+  return words;
+}
+
+/** Who in the dialer can be given leads (GET /api/v1/agents), the people who get new leads first. */
+export async function dialerTeam(tenantId = currentTenantId()): Promise<{ team: { id: string; name: string; tagged: boolean; getsNew: boolean }[]; error?: string }> {
+  const s = handoffSettings(tenantId);
+  if (!s.dialerUrl || !s.dialerKey) return { team: [], error: 'The dialer is not connected (Settings → Handoff).' };
+  try {
+    const res = await fetch(`${s.dialerUrl}/api/v1/agents`, { headers: { Authorization: `Bearer ${s.dialerKey}` }, signal: AbortSignal.timeout(10000), cache: 'no-store' });
+    const j = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; agents?: { id?: unknown; name?: unknown; discord_id?: unknown; gets_new_leads?: unknown }[] };
+    if (res.status === 404) return { team: [], error: 'The dialer does not have this update yet: push it first.' };
+    if (!res.ok || !j.ok) return { team: [], error: j.error || `The dialer answered HTTP ${res.status}.` };
+    const team = (j.agents || [])
+      .filter((a) => typeof a.id === 'string' && typeof a.name === 'string' && a.name.trim())
+      .map((a) => ({ id: String(a.id), name: String(a.name).trim().slice(0, 80), tagged: typeof a.discord_id === 'string' && Boolean(a.discord_id.trim()), getsNew: a.gets_new_leads !== false }))
+      .sort((a, b) => Number(b.getsNew) - Number(a.getsNew) || a.name.localeCompare(b.name));
+    return { team };
+  } catch (e) {
+    return { team: [], error: `The dialer could not be reached: ${(e as Error).message}` };
+  }
 }
 
 /** The team's Discord webhook (Settings, else DISCORD_LEADS_WEBHOOK), or ''. */
@@ -261,12 +304,13 @@ export async function postDiscord(webhook: string, card: { title: string; text: 
   }
 }
 
-/** A short note in the team's Discord channel (nobody is pinged). */
-export async function postDiscordNote(webhook: string, text: string): Promise<boolean> {
+/** A short note in the team's Discord channel (nobody is pinged, unless `ping` is someone's Discord user ID). */
+export async function postDiscordNote(webhook: string, text: string, ping?: string | null): Promise<boolean> {
   if (!isDiscordHook(webhook)) return false;
+  const id = discordUserId(ping || '');
   const res = await fetch(`${webhook}?wait=true`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'Thuso', content: text.slice(0, 1900), allowed_mentions: { parse: [] } }),
+    body: JSON.stringify({ username: 'Thuso', content: `${id ? `<@${id}> ` : ''}${text}`.slice(0, 1900), allowed_mentions: id ? { parse: [], users: [id] } : { parse: [] } }),
     signal: AbortSignal.timeout(10000),
   }).catch(() => null);
   return Boolean(res?.ok);

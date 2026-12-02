@@ -740,7 +740,7 @@ export async function onAgentApproval(runId: string, approved: boolean, delivera
 
 /** Sends a saved message. Returns a reason when the journey should end here (the lead applied or unsubscribed). */
 async function doLibrary(run: AgentRun, step: AgentStep): Promise<string | null> {
-  const rec = run.record.sourceId ? getRecord(run.record.sourceId, run.record.key) : null;
+  let rec = run.record.sourceId ? getRecord(run.record.sourceId, run.record.key) : null;
   const first = run.record.name.split(/\s+/)[0];
   if (!rec) {
     addLog(run, step, 'fail', 'Saved messages go to people on a list (leads, prospects, the tracker); this run is not about one.');
@@ -748,8 +748,16 @@ async function doLibrary(run: AgentRun, step: AgentStep): Promise<string | null>
   }
   // A lead who applied or unsubscribed is not nurtured any further.
   if (rec.sourceId === LEADS_SOURCE_ID) {
+    // In the dialer and not yet with an advisor: asked fresh, so someone moved on from New minutes ago is known.
+    if (rec.fields.dialer_in === 'yes' && rec.fields.with_advisor !== 'yes' && rec.fields.dialer_closed !== 'yes') {
+      const { checkStanding } = await import('@/lib/nurture/pipeline');
+      await checkStanding(rec.sourceId, rec.key, { keepRunId: run.id }).catch(() => null);
+      rec = getRecord(rec.sourceId, rec.key) || rec;
+    }
     if (rec.fields.opted_out === 'yes') return `${first} unsubscribed, so the nurturing ends here.`;
     if (/^(applied|enrolled|registered|student)$/i.test((rec.fields.status || '').trim())) return `${first} has already ${/applied/i.test(rec.fields.status) ? 'applied' : 'enrolled'}, so the nurturing ends here.`;
+    if (rec.fields.dialer_closed === 'yes') return `The sales team closed ${first} in the dialer, so the nurturing ends here.`;
+    if (rec.fields.with_advisor === 'yes') return `${first} is with ${rec.fields.dialer_assigned_to || 'the sales team'} in the dialer now, so Thuso's follow-ups end here.`;
   }
   const { freshResource, getMessage, isLive, pickMessage, pickOngoing, renderForLead, sendLibraryMessage, writePersonalLine } = await import('@/lib/nurture/library');
   const stage = step.stage || 'learn';

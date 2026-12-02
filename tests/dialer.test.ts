@@ -61,10 +61,19 @@ before(async () => {
     if (u.pathname === '/api/v1/nurture') {
       return new Response(JSON.stringify({ ok: true, rows: queue, total: queue.length, page: 1, per: 500 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
+    if (handoffApi && u.pathname === '/api/v1/agents') {
+      return new Response(JSON.stringify({ ok: true, agents: [
+        { id: 'ag-1', name: 'Thabile Mhlanga', discord_id: '123456789012345678', gets_new_leads: true },
+        { id: 'ag-3', name: 'Larreth Jimu', discord_id: null, gets_new_leads: false },
+      ] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
     if (handoffApi && u.pathname === '/api/v1/handoff' && init?.method === 'POST') {
       const body = JSON.parse(String(init.body || '{}'));
       handoffs.push(body);
       const json = (o: unknown) => new Response(JSON.stringify(o), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      // Given to someone chosen in Thuso: a new lead with them (one is already being worked by someone else).
+      if (body.assign_to && body.name === 'Busy Elsewhere') return json({ ok: true, outcome: 'kept', lead_id: '66666666-6666-4666-8666-000000000009', stage: 'Contacted - Whatsapp', assigned_to: { id: 'ag-2', name: 'Siphumezo Vuke' } });
+      if (body.assign_to) return json({ ok: true, outcome: 'created', lead_id: `66666666-6666-4666-8666-00000000000${String(body.name).length % 9}`, stage: 'New Lead', assigned_to: { id: body.assign_to, name: 'Thabile Mhlanga', discord_id: '123456789012345678' } });
       // In New with Larreth, who takes no Thuso leads: given to Thabile.
       if (body.name === 'Vuyo Memani') return json({ ok: true, outcome: 'reassigned', lead_id: '22222222-2222-4222-8222-222222222222', stage: 'New Lead', was_owner: 'Larreth Jimu', assigned_to: { id: 'ag-1', name: 'Thabile Mhlanga', discord_id: '123456789012345678' } });
       // Being worked by Siphumezo already: nothing changes.
@@ -425,3 +434,105 @@ test('Thabo asks "Closed by the sales team?" right after "Asked us to stop?", an
   assert.match(closed.yes![0].instructions!, /sales_team_notes/);
   assert.match(closed.yes![0].instructions!, /never invent/);
 });
+
+test('a person gives leads with points to an advisor: most points first, never anyone already in the dialer; Thuso stops once they move on from New', () => T(async () => {
+  const { salesCandidates, giveToAdvisor } = await import('../src/lib/nurture/toSales');
+  const { readPipeline } = await import('../src/lib/nurture/pipeline');
+  const { segmentMembers } = await import('../src/lib/nurture/campaigns');
+  handoffApi = true;
+  const L = m.src.LEADS_SOURCE_ID;
+  const add = (key: string, name: string, score: string, fields: Record<string, string> = {}) => {
+    m.rec.upsertRecord(L, { key, name, email: key, phone: `+2771${String(key.length).padStart(7, '0')}`, fields: { platform: 'fb' } });
+    for (const [k, v] of Object.entries({ engagement_score: score, ...fields })) m.rec.setRecordField(L, key, k, v);
+  };
+  add('five@example.com', 'Five Points', '5');
+  add('three@example.com', 'Three Points', '3', { last_engaged_at: new Date().toISOString() });
+  add('one@example.com', 'One Point', '1');
+  add('busy@example.com', 'Busy Elsewhere', '4');
+  add('indialer@example.com', 'In Dialer', '6', { dialer_in: 'yes' });
+  add('oldlead@example.com', 'Old Lead', '7', { received_at: new Date(Date.now() - 60 * 86_400_000).toISOString() });
+  const pick = { minPoints: 3, days: 14, limit: 40 };
+  const c = salesCandidates(pick);
+  assert.deepEqual(c.chosen.map((r) => r.name), ['Five Points', 'Busy Elsewhere', 'Three Points'], 'the most points first; not one point, not in the dialer, not from two months ago');
+  assert.ok(c.skipped.inDialer >= 1);
+  assert.deepEqual(salesCandidates({ ...pick, limit: 1 }).chosen.map((r) => r.name), ['Five Points']);
+
+  const posts = discordPosts.length;
+  process.env.SENDING_PAUSED = 'false';
+  await assert.rejects(giveToAdvisor({ ...pick, agentId: 'nobody', by: 'Nigel' }), /Choose someone/);
+  const r = await giveToAdvisor({ ...pick, agentId: 'ag-1', by: 'Nigel Virimai' });
+  process.env.SENDING_PAUSED = 'true';
+  assert.equal(r.given, 2);
+  assert.deepEqual(r.kept.map((x) => x.name), ['Busy Elsewhere'], 'someone already working them keeps them');
+  const sent = handoffs.filter((h) => h.assign_to === 'ag-1');
+  assert.equal(sent.length, 3);
+  assert.match(String(sent[0].source_detail), /^Thuso sent: 3\+ points, last 14 days, chosen by Nigel Virimai/);
+  assert.match(String(sent.find((h) => h.name === 'Five Points')!.notes), /^Thuso sent: Five Points has 5 points and has not said yes yet\. Nigel Virimai chose them for Thabile Mhlanga/);
+  const five = m.rec.getRecord(L, 'five@example.com')!.fields;
+  assert.equal(five.dialer_in, 'yes');
+  assert.equal(five.dialer_sent_to, 'Thabile Mhlanga');
+  assert.equal(five.qualified || '', '', 'not qualified: they have not said yes');
+  // One note in Discord, pinging Thabile.
+  assert.equal(discordPosts.length, posts + 1);
+  const note = discordPosts.at(-1) as { content: string; allowed_mentions: { users: string[] } };
+  assert.match(note.content, /^<@123456789012345678> 📋 \*\*Thabile Mhlanga\*\*, Nigel Virimai gave you 2 leads from Thuso \(3\+ points, last 14 days\)/);
+  assert.deepEqual(note.allowed_mentions.users, ['123456789012345678']);
+  // Nobody is given twice.
+  assert.ok(!salesCandidates(pick).chosen.some((x) => x.name === 'Five Points'));
+
+  // In New: still nurtured. Moved on by Thabile: Thuso stops following up, and campaigns leave them out.
+  const id = five.dialer_lead_id;
+  pipeline.push({ id, stage: 'New Lead', status: 'new', assigned_to: { id: 'ag-1', name: 'Thabile Mhlanga' } });
+  await readPipeline('default');
+  assert.equal(m.rec.getRecord(L, 'five@example.com')!.fields.with_advisor || '', '');
+  pipeline[pipeline.length - 1] = { ...pipeline.at(-1)!, stage: 'Contacted - Whatsapp', status: 'with_sales' };
+  await readPipeline('default');
+  assert.equal(m.rec.getRecord(L, 'five@example.com')!.fields.with_advisor, 'yes');
+  const seg = segmentMembers(L, []);
+  assert.ok(!seg.members.some((x) => x.key === 'five@example.com'));
+  assert.ok(seg.skipped.withSales >= 1);
+}));
+
+test('a voucher that ends soon: a reminder 3 days before and on its last day, once each, and never once they paid', () => T(async () => {
+  const v = await import('../src/lib/nurture/vouchers');
+  const { getState } = await import('../src/lib/engine/store');
+  type V = import('../src/lib/nurture/types').Voucher;
+  const DAY = 86_400_000;
+  const now = Date.parse('2026-12-02T08:00:00Z'); // 10:00 in South Africa
+  const base: V = { code: 'MEL-TEST-AAAA', offerId: 'o', sourceId: 's', leadKey: 'k', leadName: 'n', issuedAt: now - 11 * DAY, expiresAt: now + 2.5 * DAY, status: 'issued', referred: [] };
+  assert.equal(v.reminderDue(base, now), 'soon');
+  assert.equal(v.reminderDue({ ...base, reminded: { soon: now } }, now), null);
+  assert.equal(v.reminderDue({ ...base, expiresAt: Date.parse('2026-12-02T21:59:00Z') }, now), 'last', 'its last day (23:59 in South Africa)');
+  assert.equal(v.reminderDue({ ...base, issuedAt: now - DAY }, now), null, 'given only days before it ends: no "3 days" one');
+  assert.equal(v.reminderDue({ ...base, status: 'redeemed' }, now), null);
+  assert.equal(v.reminderDue({ ...base, expiresAt: now - 1 }, now), null);
+
+  handoffApi = true;
+  const L = m.src.LEADS_SOURCE_ID;
+  const o = v.saveOffer({ name: 'Thank-you', kind: 'amount', value: 500, appliesTo: 'the registration fee', expiry: { kind: 'days', days: 14 }, prefix: 'MEL' });
+  v.setOfferStatus(o.id, 'active', 'Nigel');
+  const give = (key: string, name: string) => {
+    const rec = m.rec.upsertRecord(L, { key, name, email: key, phone: '', fields: { first_name: name.split(' ')[0] } }).record;
+    const x = v.issueVoucher(v.getOffer(o.id)!, rec);
+    x.issuedAt = now - 11 * DAY; x.expiresAt = now + 2.5 * DAY;
+    return x;
+  };
+  const a = give('vouch1@example.com', 'Lindiwe Dlamini');
+  const b = give('paid@example.com', 'Paid Already');
+  // Paid: Registration paid in the dialer (won).
+  pipeline.push({ id: '77777777-7777-4777-8777-777777777777', email: 'paid@example.com', stage: 'Registration Paid', status: 'enrolled', assigned_to: null });
+  const mails = (to: string) => getState().inbox.filter((x) => x.to === to);
+  process.env.SENDING_PAUSED = 'false';
+  assert.equal(await v.pumpVoucherReminders('default', now), 0, 'off until a person switches them on');
+  v.saveVoucherReminders({ on: true }, 'Nigel Virimai');
+  assert.equal(await v.pumpVoucherReminders('default', Date.parse('2026-12-02T18:00:00Z')), 0, 'never at night');
+  assert.equal(await v.pumpVoucherReminders('default', now), 1);
+  assert.equal(await v.pumpVoucherReminders('default', now), 0, 'once');
+  process.env.SENDING_PAUSED = 'true';
+  assert.equal(mails('vouch1@example.com').length, 1);
+  assert.match(mails('vouch1@example.com')[0].subject, /^Lindiwe, your voucher is valid until/);
+  assert.match(mails('vouch1@example.com')[0].html, new RegExp(a.code));
+  assert.equal(mails('paid@example.com').length, 0, 'paid in the dialer: no reminder');
+  assert.ok(b.reminded?.soon, 'and it is not tried again');
+  assert.equal(v.voucherReminders().sent, 1);
+}));

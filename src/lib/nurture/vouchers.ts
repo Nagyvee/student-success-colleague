@@ -1,8 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import type { DataRecord } from '@/lib/types';
-import type { Voucher, VoucherOffer } from './types';
-import { offerDoc, voucherDoc, nid } from './store';
+import type { NurtureMessage, Voucher, VoucherOffer, VoucherReminders } from './types';
+import { meta, metaDoc, offerDoc, voucherDoc, nid } from './store';
 import { getRecord, setRecordField } from '@/lib/data/records';
+import { LEADS_SOURCE_ID } from '@/lib/data/sources';
+import { getTenantIntegrations } from '@/lib/auth/accounts';
+import { currentTenantId } from '@/lib/auth/tenantContext';
+import { liveAllowed } from '@/lib/email/pause';
 import { log as storeLog } from '@/lib/engine/store';
 
 /** Lead nurturing is Admissions' work: its activity shows on that floor. */
@@ -227,6 +231,132 @@ export async function claimShared(code: string, friend: { name: string; email: s
   }
   log('system', 'lms', `${r.record.name} claimed ${v.leadName}'s voucher ${v.code} and is now a lead.`);
   return { ok: true, first: r.record.name.split(/\s+/)[0] };
+}
+
+/* ── Reminders that a voucher ends soon ───────────────────────────────────── */
+
+/* Three days before a voucher ends, and on its last day, the person gets a
+ * short email with their code (the same voucher card). Never once they reach
+ * Registration paid in the dialer (won), used the code, unsubscribed, or the
+ * sales team closed them; asked fresh from the dialer before each one. Still
+ * while an advisor is talking to them: it helps them close. Off until a person
+ * switches it on, having read the two texts. */
+
+const DAY = 86_400_000;
+const sastDay = (t: number) => new Date(t).toLocaleDateString('en-CA', { timeZone: 'Africa/Johannesburg' });
+const sastHour = (t: number) => Number(new Date(t).toLocaleString('en-GB', { timeZone: 'Africa/Johannesburg', hour: '2-digit', hour12: false }));
+
+export const REMINDER_TEXTS: Pick<VoucherReminders, 'soon' | 'last'> = {
+  soon: {
+    subject: '{{first_name}}, your voucher is valid until {{voucher_expires}}',
+    body: `Hi {{first_name}},
+
+A quick reminder: the voucher in your name, {{voucher_value}} {{voucher_for}}, is valid until {{voucher_expires}}.
+
+If you are still deciding, reply with any question and we will gladly help. When you are ready, give your code when you apply.`,
+  },
+  last: {
+    subject: '{{first_name}}, your voucher can be used until today',
+    body: `Hi {{first_name}},
+
+Your voucher, {{voucher_value}} {{voucher_for}}, can still be used today, {{voucher_expires}}. After today it no longer works.
+
+If something is holding you back, reply and tell us: we are happy to help.`,
+  },
+};
+
+export function voucherReminders(tenantId?: string): VoucherReminders {
+  const m = meta(tenantId);
+  const r = m.voucherReminders;
+  return { on: Boolean(r?.on), soon: r?.soon || REMINDER_TEXTS.soon, last: r?.last || REMINDER_TEXTS.last, by: r?.by, at: r?.at, sent: r?.sent || 0 };
+}
+
+export function saveVoucherReminders(input: { on?: boolean; soon?: { subject?: string; body?: string }; last?: { subject?: string; body?: string } }, by: string): VoucherReminders {
+  const prev = voucherReminders();
+  const text = (x: { subject?: string; body?: string } | undefined, was: { subject: string; body: string }) => ({
+    subject: String(x?.subject ?? was.subject).trim().slice(0, 160) || was.subject,
+    body: String(x?.body ?? was.body).replace(/\r\n/g, '\n').trim().slice(0, 2000) || was.body,
+  });
+  const on = input.on ?? prev.on;
+  const switchedOn = on && !prev.on;
+  const next: VoucherReminders = { on, soon: text(input.soon, prev.soon), last: text(input.last, prev.last), sent: prev.sent, by: switchedOn ? by : prev.by, at: switchedOn ? Date.now() : prev.at };
+  meta().voucherReminders = next;
+  metaDoc.save();
+  if (on !== prev.on) log('system', 'info', `${by} switched ${on ? 'on' : 'off'} the reminders that a voucher ends soon.`);
+  return next;
+}
+
+/** Which reminder a voucher is due now, if any: 'last' on its last day, 'soon' from 3 days before (for a voucher given at least 5 days before it ends). */
+export function reminderDue(v: Voucher, now = Date.now()): 'soon' | 'last' | null {
+  if (v.status !== 'issued' || v.preview || v.expiresAt <= now) return null;
+  if (sastDay(now) === sastDay(v.expiresAt)) return v.reminded?.last ? null : 'last';
+  if (v.expiresAt - now <= 3 * DAY && v.expiresAt - v.issuedAt >= 5 * DAY && !v.reminded?.soon) return 'soon';
+  return null;
+}
+
+/** A reminder as a saved message, with the voucher card under it. */
+export function reminderMessage(kind: 'soon' | 'last', cfg = voucherReminders()): NurtureMessage {
+  const now = Date.now();
+  return {
+    id: `vrm_${kind}`, name: kind === 'soon' ? 'Voucher reminder: 3 days before it ends' : 'Voucher reminder: its last day', stage: 'offer', audience: 'everyone', programme: '', channel: 'email',
+    subject: cfg[kind].subject, body: cfg[kind].body, cta: { target: 'apply', label: 'Use my voucher' }, resourceIds: [],
+    status: 'approved', expiresAt: null, origin: 'person', check: { pass: true, notes: [] }, createdAt: now, updatedAt: now, stats: { sent: 0, opened: 0, clicked: 0 },
+  };
+}
+
+/** Vouchers that get a reminder in the next three days (for the Vouchers tab). */
+export function remindersComing(now = Date.now()): number {
+  return listVouchers().filter((v) => v.status === 'issued' && v.expiresAt > now && v.expiresAt - now <= 3 * DAY && !(v.reminded?.soon && v.reminded?.last)).length;
+}
+
+/** Sends the reminders that are due, a few at a time, between 08:00 and 18:00 in South Africa. Returns how many went. */
+export async function pumpVoucherReminders(tenantId = currentTenantId(), now = Date.now()): Promise<number> {
+  const cfg = voucherReminders(tenantId);
+  if (!cfg.on || !liveAllowed(getTenantIntegrations(tenantId).liveOutreachEnabled)) return 0;
+  const hour = sastHour(now);
+  if (hour < 8 || hour >= 18) return 0;
+  const due = voucherDoc.get(tenantId).filter((v) => reminderDue(v, now));
+  if (!due.length || reminding.has(tenantId)) return 0;
+  reminding.add(tenantId);
+  try {
+    return await remindNow(due, cfg, tenantId, now);
+  } finally {
+    reminding.delete(tenantId);
+  }
+}
+
+const reminding = new Set<string>();
+
+async function remindNow(due: Voucher[], cfg: VoucherReminders, tenantId: string, now: number): Promise<number> {
+  const { sendLibraryMessage } = await import('./library');
+  const { campaignSender } = await import('./campaigns');
+  const { checkStanding } = await import('./pipeline');
+  let sent = 0;
+  for (const v of due.slice(0, 6)) {
+    const kind = reminderDue(v, now)!;
+    // Once each, whatever happens: never two of the same.
+    const mark = () => { v.reminded = { ...(v.reminded || {}), [kind]: now }; voucherDoc.save(tenantId); };
+    const o = getOffer(v.offerId);
+    let rec = getRecord(v.sourceId, v.leadKey);
+    if (!o || !rec || rec.fields.preview === 'yes' || rec.fields.opted_out === 'yes' || !rec.email) { mark(); continue; }
+    // Where they are in the dialer now: paid (won) or closed by the team means no reminder.
+    if (rec.sourceId === LEADS_SOURCE_ID) await checkStanding(rec.sourceId, rec.key).catch(() => null);
+    rec = getRecord(v.sourceId, v.leadKey) || rec;
+    const f = rec.fields;
+    if (f.dialer_closed === 'yes' || f.dialer_pipeline === 'enrolled' || /^(enrolled|registered|student)$/i.test(f.status || '') || f.voucher_redeemed === 'yes') { mark(); continue; }
+    const r = await sendLibraryMessage({ rec, msg: reminderMessage(kind, cfg), sender: campaignSender(), voucher: { code: v.code, expiresAt: v.expiresAt, offer: o }, taskId: `voucher_${v.code}` });
+    // The mail server said "not now": the rest wait for the next round.
+    if (r.throttled) break;
+    mark();
+    if (r.ok) {
+      sent++;
+      log('system', 'email', `Reminded ${rec.name} that voucher ${v.code} ${kind === 'last' ? 'ends today' : `ends on ${dateText(v.expiresAt)}`}.`);
+    } else if (!r.skipped) {
+      log('system', 'info', `The reminder for voucher ${v.code} (${rec.name}) could not be sent: ${r.error || r.detail}.`);
+    }
+  }
+  if (sent) { const m = meta(tenantId); m.voucherReminders = { ...voucherReminders(tenantId), sent: (cfg.sent || 0) + sent }; metaDoc.save(tenantId); }
+  return sent;
 }
 
 /* ── Starters ─────────────────────────────────────────────────────────────── */

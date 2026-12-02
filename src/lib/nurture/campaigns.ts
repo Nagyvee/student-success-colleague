@@ -30,8 +30,8 @@ export function listCampaigns(): NurtureCampaign[] {
 }
 
 /** Who a campaign would reach right now, and why others are left out. */
-export function segmentMembers(sourceId: string, segment: StepCondition[], messageId?: string): { members: DataRecord[]; skipped: { optedOut: number; alreadyHad: number; noContact: number; finished: number; notForThem: number } } {
-  const skipped = { optedOut: 0, alreadyHad: 0, noContact: 0, finished: 0, notForThem: 0 };
+export function segmentMembers(sourceId: string, segment: StepCondition[], messageId?: string): { members: DataRecord[]; skipped: { optedOut: number; alreadyHad: number; noContact: number; finished: number; notForThem: number; withSales: number } } {
+  const skipped = { optedOut: 0, alreadyHad: 0, noContact: 0, finished: 0, notForThem: 0, withSales: 0 };
   const msg = messageId ? resolveMessage(messageId) : null;
   const mentionsStatus = segment.some((c) => c.field === 'status');
   const members: DataRecord[] = [];
@@ -39,6 +39,8 @@ export function segmentMembers(sourceId: string, segment: StepCondition[], messa
     const f: Record<string, string> = { ...liveFields(rec), lead_programme: leadProgramme(rec.fields) };
     if (f.preview === 'yes' || !matchesAll(segment, f)) continue;
     if (f.opted_out === 'yes') { skipped.optedOut++; continue; }
+    // An advisor is talking to them, or the sales team closed them: Thuso does not follow up.
+    if (f.with_advisor === 'yes' || f.dialer_closed === 'yes') { skipped.withSales++; continue; }
     if (!rec.email && !rec.phone) { skipped.noContact++; continue; }
     if (!mentionsStatus && DONE_STATUSES.test((f.status || '').trim())) { skipped.finished++; continue; }
     if (messageId && (f.nurture_sent || '').split('|').includes(messageId)) { skipped.alreadyHad++; continue; }
@@ -117,7 +119,7 @@ export async function pumpCampaigns(tenantId = currentTenantId()): Promise<void>
       for (let i = 0; i < PER_TICK && c.queue.length; i++) {
         const key = c.queue.shift()!;
         const rec = getRecord(c.sourceId, key);
-        if (!rec || rec.fields.opted_out === 'yes' || (rec.fields.nurture_sent || '').split('|').includes(msg.id)) { c.skipped++; continue; }
+        if (!rec || rec.fields.opted_out === 'yes' || rec.fields.with_advisor === 'yes' || rec.fields.dialer_closed === 'yes' || (rec.fields.nurture_sent || '').split('|').includes(msg.id)) { c.skipped++; continue; }
         const r = await sendLibraryMessage({ rec, msg, sender, taskId: c.id });
         if (r.skipped) { c.skipped++; continue; }
         if (r.ok) { c.sent++; continue; }

@@ -58,6 +58,8 @@ export async function dispatchRecordEvents(events: RecordEvent[]): Promise<numbe
     for (const ev of events) {
       if (t.sourceId && t.sourceId !== ev.source.id) continue;
       if (ev.record.fields.preview === 'yes') continue;
+      // With an advisor in the dialer, or closed by the sales team: no new follow-ups (replies are still answered).
+      if (ev.source.id === LEADS_SOURCE_ID && (ev.record.fields.with_advisor === 'yes' || ev.record.fields.dialer_closed === 'yes')) continue;
       const fields = liveFields(ev.record);
       let fire = false;
       if (t.kind === 'record.added' && ev.kind === 'added') fire = true;

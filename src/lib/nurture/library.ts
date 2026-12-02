@@ -7,7 +7,7 @@ import { leadProgramme, programmeList } from './programmes';
 import { leadProfile } from './profile';
 import { trackUrl } from './track';
 import type { VoucherOffer } from './types';
-import { dateText, expiresFor, getOffer, issueVoucher, offerLive, valueText, voucherVars } from './vouchers';
+import { dateText, expiresFor, getOffer, issueVoucher, listOffers, offerLive, reminderMessage, valueText, voucherVars } from './vouchers';
 import { liveAllowed } from '@/lib/email/pause';
 import { unsubscribeHeaders } from '@/lib/email/send';
 import { auditAgentMessage } from '@/lib/engine/agentAudit';
@@ -400,6 +400,8 @@ export async function sendLibraryMessage(input: {
   taskId?: string;
   /** A test send to a person on the team: ignores approval and opt-out. */
   test?: { to: string };
+  /** A voucher they already hold (a reminder that it ends soon): shown, never a new one made. */
+  voucher?: { code: string; expiresAt: number; offer: VoucherOffer };
 }): Promise<SendResult> {
   const { rec, msg } = input;
   if (!input.test) {
@@ -409,8 +411,8 @@ export async function sendLibraryMessage(input: {
     if (!fitsFunding(msg, rec.fields)) return { ok: false, skipped: true, detail: `"${msg.name}" is not for ${rec.name.split(/\s+/)[0]}: ${leadProfile(rec.fields).funding_said || 'their way of paying'}.` };
   }
   // A message that gives a voucher: a live offer, and a code made for this lead.
-  let voucher: { code: string; expiresAt: number; offer: VoucherOffer } | undefined;
-  if (msg.voucherOfferId) {
+  let voucher: { code: string; expiresAt: number; offer: VoucherOffer } | undefined = input.voucher;
+  if (!voucher && msg.voucherOfferId) {
     const offer = getOffer(msg.voucherOfferId);
     if (!offer || (!input.test && !offerLive(offer))) return { ok: false, skipped: true, detail: `The voucher for "${msg.name}" is not active.` };
     const v = input.test ? { code: 'TEST-CODE', expiresAt: expiresFor(offer) } : issueVoucher(offer, rec, { preview: rec.fields.preview === 'yes' });
@@ -681,6 +683,17 @@ export function previewMessage(msg: NurtureMessage, leadKey?: string, sourceId?:
   const sample = rec || { key: 'sample', sourceId: sourceId || 'src_leads', name: 'Thandi Mokoena', fields: { first_name: 'Thandi', interest: msg.programme || programmeList()[0] || '' } };
   const offer = msg.voucherOfferId ? getOffer(msg.voucherOfferId) : null;
   return renderForLead(msg, sample, { name: 'Naledi', office: 'Admissions' }, offer ? { voucher: { code: 'MEL-THAN-7K3Q', expiresAt: expiresFor(offer), offer } } : {});
+}
+
+/** A reminder that a voucher ends soon, as a sample lead gets it (with the text being edited). */
+export function previewReminder(kind: 'soon' | 'last', text: { subject: string; body: string }): Rendered {
+  const msg = { ...reminderMessage(kind), subject: text.subject, body: text.body };
+  const sample = { key: 'sample', sourceId: 'src_leads', name: 'Thandi Mokoena', fields: { first_name: 'Thandi', interest: programmeList()[0] || '' } };
+  const offer = listOffers().find((o) => o.status === 'active') || listOffers()[0];
+  const end = new Date();
+  end.setHours(23, 59, 0, 0);
+  const expiresAt = kind === 'last' ? end.getTime() : end.getTime() + 3 * 86_400_000;
+  return renderForLead(msg, sample, { name: 'Naledi', office: 'Admissions' }, offer ? { voucher: { code: 'MEL-THAN-7K3Q', expiresAt, offer } } : {});
 }
 
 /** Offers the agents may use when selling: approved, not ended, said exactly as written. */

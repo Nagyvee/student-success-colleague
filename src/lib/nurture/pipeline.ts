@@ -122,6 +122,16 @@ async function noteWhere(sourceId: string, key: string, w: Where, keepRunId?: st
     stopRunsFor(rec.email, rec.key, `${rec.name} was closed by the sales team in the dialer (${w.stage || 'lost'}), so the nurturing messages stop.`, keepRunId);
     log('system', 'info', `${rec.name}: closed by the sales team in the dialer (${w.stage || 'lost'}). Thuso stops nurturing them and will not hand them over again.`);
   }
+  // Handed over, and moved on from New by whoever has them: they are talking to them, so Thuso stops following up
+  // (replies are still answered, and a voucher still gets its reminders).
+  if (f.dialer_in === 'yes' && f.with_advisor !== 'yes' && ['with_sales', 'applied', 'enrolled'].includes(w.status)) {
+    set('with_advisor', 'yes');
+    set('with_advisor_at', new Date().toISOString());
+    const who = w.assigned_to?.name || 'the sales team';
+    const { stopRunsFor } = await import('@/lib/engine/agentRuns');
+    stopRunsFor(rec.email, rec.key, `${rec.name} is with ${who} in the dialer (${w.stage || 'moved on from New'}), so Thuso stops following up.`, keepRunId);
+    log('system', 'info', `${rec.name}: ${who} moved them on from New in the dialer (${w.stage || 'with sales'}). Thuso stops following up; ${who.split(' ')[0]} is talking to them.`);
+  }
   const next = w.status === 'enrolled' ? 'enrolled' : w.status === 'applied' ? 'applied' : '';
   // Never backwards: applied stays applied if the stage moves back; enrolled is the end.
   if (!next || (f.status || '').toLowerCase() === next || (next === 'applied' && DONE.test(f.status || ''))) return '';

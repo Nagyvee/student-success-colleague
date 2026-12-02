@@ -260,6 +260,19 @@ export interface Voucher {
   referred: string[];
   /** Given to a team member's sample lead: never counted. */
   preview?: boolean;
+  /** When each reminder that it ends soon went (3 days before, and on its last day). */
+  reminded?: { soon?: number; last?: number };
+}
+
+/** Reminders that a voucher ends soon: off until a person switches them on, with the text they read first. */
+export interface VoucherReminders {
+  on: boolean;
+  soon: { subject: string; body: string };
+  last: { subject: string; body: string };
+  /** Who switched them on, and when. */
+  by?: string;
+  at?: number;
+  sent?: number;
 }
 
 /* ── Footage and music for the videos ─────────────────────────────────────── */

@@ -46,7 +46,7 @@ const SWEEP_GOAL = 'Weekly sweep: check every cohort and get every learner who i
 const SWEEP_DAY = 1;      // Monday
 const SWEEP_HOUR = 7;     // 07:00, server time (SAST)
 
-type Hub = { queue: Job[]; nextSweep: number; lastSweep: number | null; reading: boolean; lastRead: number; nextReport: number; lastFollowUp?: number; lastMoodleSync?: number; syncingMoodle?: boolean; lastSourcePoll?: number; lastScheduleCheck?: number; lastCampaignPump?: number; lastMailCheck?: number; lastVideoCheck?: number; booted?: boolean; repairedScores?: boolean; lastDialerSync?: number; lastWhatsApp?: number; lastWaWatch?: number; lastWaReplies?: number; lastOutbound?: number };
+type Hub = { queue: Job[]; nextSweep: number; lastSweep: number | null; reading: boolean; lastRead: number; nextReport: number; lastFollowUp?: number; lastMoodleSync?: number; syncingMoodle?: boolean; lastSourcePoll?: number; lastScheduleCheck?: number; lastCampaignPump?: number; lastMailCheck?: number; lastVideoCheck?: number; booted?: boolean; repairedScores?: boolean; lastDialerSync?: number; lastWhatsApp?: number; lastWaWatch?: number; lastWaReplies?: number; lastOutbound?: number; lastVoucherReminders?: number };
 const g = globalThis as unknown as { __ssAutoMap?: Map<string, Hub>; __ssTimer?: ReturnType<typeof setInterval> | null; __thusoBoot?: Promise<void> };
 
 function hub(tenantId = currentTenantId()): Hub {
@@ -336,6 +336,11 @@ function tick() {
     if (!h.lastCampaignPump || Date.now() - h.lastCampaignPump >= 5000) {
       h.lastCampaignPump = Date.now();
       void pumpCampaigns().catch(() => { /* next tick */ });
+    }
+    // Vouchers that end soon: a reminder 3 days before and on the last day (when switched on in the Vouchers tab).
+    if (!h.lastVoucherReminders || Date.now() - h.lastVoucherReminders >= 2 * 60_000) {
+      h.lastVoucherReminders = Date.now();
+      void import('@/lib/nurture/vouchers').then((v) => v.pumpVoucherReminders(tid)).catch(() => { /* next time */ });
     }
     // Replies in the mailbox (IMAP), once a minute when switched on.
     // Programme videos that quote an offer which has ended are rewritten with what is current.

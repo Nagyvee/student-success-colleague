@@ -54,6 +54,8 @@ export default function VouchersTab({ data, refresh, notify, onCampaign }: { dat
         )}
       </section>
 
+      {data.voucherReminders && <Reminders r={data.voucherReminders} can={can} refresh={refresh} notify={notify} />}
+
       <section className="nu-stage">
         <header className="nu-stage-h"><h3>Offers</h3><span>Only active offers are given out</span><em>{data.offers.length}</em></header>
         {data.offers.length ? (
@@ -174,6 +176,78 @@ function OfferEditor({ draft, onClose, onSaved, notify }: { draft: Draft; onClos
           <textarea className="in nu-body" rows={8} value={d.body ?? ''} onChange={(e) => set({ body: e.target.value })} placeholder="Leave empty for the standard voucher email." />
         </Field>
       </div>
+    </Modal>
+  );
+}
+
+type ReminderText = { subject: string; body: string };
+const REMINDER_KIND: { id: 'soon' | 'last'; label: string }[] = [{ id: 'soon', label: '3 days before it ends' }, { id: 'last', label: 'On its last day' }];
+
+/** Reminders that a voucher ends soon: the two texts, read before they are switched on. */
+function Reminders({ r, can, refresh, notify }: { r: NonNullable<Overview['voucherReminders']>; can: boolean; refresh: () => Promise<void>; notify: (k: 'ok' | 'bad', t: string) => void }) {
+  const [texts, setTexts] = useState<Record<'soon' | 'last', ReminderText>>({ soon: r.soon, last: r.last });
+  const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState<'soon' | 'last' | null>(null);
+  const changed = JSON.stringify(texts) !== JSON.stringify({ soon: r.soon, last: r.last });
+  async function save(on: boolean) {
+    setBusy(true);
+    const res = await nurturePost({ action: 'saveVoucherReminders', reminders: { on, ...texts } });
+    setBusy(false);
+    notify(res.error ? 'bad' : 'ok', res.error || (on && !r.on ? 'Reminders are on: 3 days before a voucher ends, and on its last day.' : !on && r.on ? 'Reminders are off.' : 'Saved.'));
+    await refresh();
+  }
+  const set = (k: 'soon' | 'last', p: Partial<ReminderText>) => setTexts((t) => ({ ...t, [k]: { ...t[k], ...p } }));
+  return (
+    <section className="pg-card">
+      <div className="pg-card-h">
+        <div>
+          <h2><Icon name="bell" size={16} /> Remind them before it ends</h2>
+          <p className="pg-sub">
+            An email 3 days before a voucher ends, and one on its last day, with their code in the same card. Not once they reach
+            Registration paid in the dialer, use their code, unsubscribe, or the sales team closes them (Thuso checks the dialer just before
+            each one). Still while an advisor is talking to them: it helps them decide. Sent between 08:00 and 18:00.
+          </p>
+        </div>
+        <div className="nu-kpis">
+          {r.on ? <span className="t-good"><b>On</b>{r.by ? ` (switched on by ${r.by.split(' ')[0]})` : ''}</span> : <span><b>Off</b></span>}
+          <span><b>{r.coming}</b> due in the next 3 days</span>
+          <span><b>{r.sent || 0}</b> sent</span>
+        </div>
+      </div>
+      <div className="nu-form">
+        {REMINDER_KIND.map((k) => (
+          <div key={k.id} className="is-full" style={{ display: 'grid', gap: 8 }}>
+            <Field label={`${k.label}: subject`} full><input className="in" value={texts[k.id].subject} disabled={!can} onChange={(e) => set(k.id, { subject: e.target.value })} /></Field>
+            <Field label={`${k.label}: email`} full hint="{{first_name}}, {{voucher_value}}, {{voucher_for}} and {{voucher_expires}} are filled in; their code appears in a card under the message.">
+              <textarea className="in nu-body" rows={5} value={texts[k.id].body} disabled={!can} onChange={(e) => set(k.id, { body: e.target.value })} />
+            </Field>
+            <div><button type="button" className="btn btn-sm btn-outline" onClick={() => setPreview(k.id)}><Icon name="eye" size={13} /> See the email</button></div>
+          </div>
+        ))}
+        {can && (
+          <div className="nu-acts is-full">
+            {changed && <button type="button" className="btn btn-outline" disabled={busy} onClick={() => void save(r.on)}><Icon name="save" size={14} /> Save the texts</button>}
+            {r.on
+              ? <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void save(false)}><Icon name="pause" size={14} /> Switch off</button>
+              : <button type="button" className="btn btn-cta" disabled={busy} onClick={() => void save(true)}><Icon name="bell" size={14} /> I have read them: switch on</button>}
+          </div>
+        )}
+      </div>
+      {preview && <ReminderPreview kind={preview} text={texts[preview]} onClose={() => setPreview(null)} />}
+    </section>
+  );
+}
+
+function ReminderPreview({ kind, text, onClose }: { kind: 'soon' | 'last'; text: ReminderText; onClose: () => void }) {
+  const [html, setHtml] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    void nurturePost<{ html: string }>({ action: 'previewReminder', kind, ...text }).then((j) => { if (live) setHtml(j.html || ''); });
+    return () => { live = false; };
+  }, [kind, text]);
+  return (
+    <Modal wide title={kind === 'soon' ? 'Reminder: 3 days before it ends' : 'Reminder: its last day'} sub="As a sample lead (Thandi) gets it, with a sample code." onClose={onClose} foot={<button type="button" className="btn btn-cta" onClick={onClose}>Done</button>}>
+      {html === null ? <div className="nu-loading"><Icon name="spinner" size={15} className="spin" /> Rendering…</div> : <iframe className="nu-prev-frame" title="Reminder email" srcDoc={html} sandbox="allow-popups allow-popups-to-escape-sandbox" />}
     </Modal>
   );
 }

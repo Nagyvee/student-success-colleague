@@ -27,6 +27,7 @@ export function LeadsTab({ data, notify, refresh, initialQ = '' }: { data: Overv
   const [counts, setCounts] = useState<Record<string, number> | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [cleanup, setCleanup] = useState(false);
+  const [give, setGive] = useState(false);
 
   const load = useCallback(async () => {
     const r = await fetch(`/api/nurture?leads=1&stage=${encodeURIComponent(filter)}&q=${encodeURIComponent(q)}`, { cache: 'no-store' });
@@ -62,6 +63,7 @@ export function LeadsTab({ data, notify, refresh, initialQ = '' }: { data: Overv
             {FILTERS.map((x) => <button key={x.id} type="button" className={filter === x.id ? 'on' : ''} onClick={() => setFilter(x.id)}>{x.label}{counts && x.id ? ` ${counts[x.id] ?? 0}` : counts && !x.id ? ` ${counts.all ?? 0}` : ''}</button>)}
           </div>
           <input className="in nu-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name, email, programme, source…" />
+          {data.canManage && data.dialerConnected && <button type="button" className="btn btn-sm btn-primary" onClick={() => setGive(true)}><Icon name="phoneCall" size={13} /> Give to an advisor</button>}
           {data.canManage && <button type="button" className="btn btn-sm btn-ghost" onClick={() => setCleanup(true)}><Icon name="trash" size={13} /> Clean up</button>}
         </div>
         {!rows ? <div className="nu-loading"><Icon name="spinner" size={15} className="spin" /> Loading…</div> : rows.length ? (
@@ -89,7 +91,101 @@ export function LeadsTab({ data, notify, refresh, initialQ = '' }: { data: Overv
       </section>
       {open && <LeadPanel leadKey={open} onClose={() => setOpen(null)} notify={notify} onChanged={async () => { await load(); await refresh(); }} canManage={data.canManage} />}
       {cleanup && <Cleanup onClose={() => setCleanup(false)} notify={notify} onDone={async () => { await load(); await refresh(); }} />}
+      {give && <GiveToAdvisor programmes={data.programmes} onClose={() => setGive(false)} notify={notify} onDone={async () => { await load(); await refresh(); }} />}
     </div>
+  );
+}
+
+type Advisor = { id: string; name: string; tagged: boolean; getsNew: boolean };
+type GivePreview = { matched: number; count: number; sample: string[]; skipped: Record<string, number> };
+type GiveDone = { given: number; kept: { name: string; words: string }[]; failed: { name: string; words: string }[]; to: string };
+const GIVE_SKIP: Record<string, string> = { inDialer: 'already in the dialer', closed: 'closed by the sales team', optedOut: 'unsubscribed', finished: 'applied', noPhone: 'no phone number' };
+
+/** "Give 40 leads with 3+ points from the last two weeks to Thabile": they go to the dialer as new leads with her. */
+function GiveToAdvisor({ programmes, onClose, notify, onDone }: { programmes: string[]; onClose: () => void; notify: (k: 'ok' | 'bad', t: string) => void; onDone: () => Promise<void> }) {
+  const [team, setTeam] = useState<Advisor[] | null>(null);
+  const [teamError, setTeamError] = useState('');
+  const [agentId, setAgentId] = useState('');
+  const [minPoints, setMinPoints] = useState(3);
+  const [days, setDays] = useState(14);
+  const [programme, setProgramme] = useState('');
+  const [limit, setLimit] = useState(40);
+  const [p, setP] = useState<GivePreview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<GiveDone | null>(null);
+
+  useEffect(() => {
+    void nurturePost<{ team: Advisor[] }>({ action: 'salesTeam' }).then((r) => { setTeam(r.team || []); setTeamError(r.error || ''); });
+  }, []);
+  useEffect(() => {
+    let live = true;
+    const t = setTimeout(() => {
+      void nurturePost<GivePreview>({ action: 'previewToSales', minPoints, days, programme, limit }).then((r) => { if (live && !r.error) setP(r); });
+    }, 250);
+    return () => { live = false; clearTimeout(t); };
+  }, [minPoints, days, programme, limit]);
+
+  const agent = team?.find((a) => a.id === agentId);
+  async function go() {
+    setBusy(true);
+    const r = await nurturePost<GiveDone>({ action: 'giveToSales', minPoints, days, programme, limit, agentId });
+    setBusy(false);
+    if (r.error || typeof r.given !== 'number') { notify('bad', r.error || 'That did not work.'); return; }
+    setDone(r as GiveDone);
+    notify('ok', `${r.given} lead${r.given === 1 ? '' : 's'} given to ${r.to} in the dialer.`);
+    await onDone();
+  }
+  const skipped = p ? Object.entries(p.skipped).filter(([, n]) => n > 0) : [];
+
+  return (
+    <Modal title="Give leads to an advisor" sub="They go to the dialer as new leads with the person you choose, with Thuso's brief in the notes. Thuso keeps in touch with them until that person moves them on from New." onClose={onClose}
+      foot={done ? <button type="button" className="btn btn-cta" onClick={onClose}>Done</button> : <>
+        <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
+        <button type="button" className="btn btn-cta" disabled={busy || !agent || !p?.count} onClick={() => void go()}>{busy ? 'Sending…' : agent && p?.count ? `Give ${p.count} to ${agent.name.split(' ')[0]}` : 'Give'}</button>
+      </>}>
+      {done ? (
+        <div className="nu-cleanup">
+          <p><b>{done.given}</b> are in New in the dialer with {done.to}. The team&apos;s Discord channel was told.</p>
+          {done.kept.length > 0 && <p>{done.kept.length} stayed where they were: {done.kept.slice(0, 5).map((x) => `${x.name} (${x.words})`).join('; ')}{done.kept.length > 5 ? '…' : ''}</p>}
+          {done.failed.length > 0 && <p className="t-bad">{done.failed.length} could not be sent: {done.failed.slice(0, 3).map((x) => `${x.name} (${x.words})`).join('; ')}</p>}
+        </div>
+      ) : (
+        <div className="nu-form">
+          <Field label="Give them to">
+            {teamError ? <small className="nu-hint">{teamError}</small> : (
+              <select className="in" value={agentId} onChange={(e) => setAgentId(e.target.value)} disabled={!team}>
+                <option value="">{team ? 'Choose someone…' : 'Loading the team…'}</option>
+                {(team || []).map((a) => <option key={a.id} value={a.id}>{a.name}{a.getsNew ? '' : ' (not getting new leads)'}</option>)}
+              </select>
+            )}
+          </Field>
+          <Field label="How many" hint="The most points first, then the most recently active."><input className="in" type="number" min={1} max={100} value={limit} onChange={(e) => setLimit(Math.max(1, Math.min(100, Number(e.target.value) || 1)))} /></Field>
+          <Field label="At least this many points" hint="Opening 1, a click 3, their video 4, the quiz 5, a reply 6."><input className="in" type="number" min={0} max={50} value={minPoints} onChange={(e) => setMinPoints(Math.max(0, Number(e.target.value) || 0))} /></Field>
+          <Field label="Came in">
+            <select className="in" value={days} onChange={(e) => setDays(Number(e.target.value))}>
+              <option value={7}>In the last 7 days</option>
+              <option value={14}>In the last 14 days</option>
+              <option value={30}>In the last 30 days</option>
+              <option value={60}>In the last 60 days</option>
+              <option value={0}>Any time</option>
+            </select>
+          </Field>
+          <Field label="Interested in" full>
+            <select className="in" value={programme} onChange={(e) => setProgramme(e.target.value)}>
+              <option value="">Any programme</option>
+              {programmes.map((x) => <option key={x} value={x}>{x}</option>)}
+            </select>
+          </Field>
+          <div className="nu-reach is-full">
+            <div>
+              <b>{p ? p.count : '…'}</b> of {p ? p.matched : '…'} matching lead{p?.matched === 1 ? '' : 's'} will go
+              {p?.sample.length ? <small> · {p.sample.join(', ')}{p.count > p.sample.length ? '…' : ''}</small> : null}
+              {skipped.length > 0 && <small className="nu-skip"> Left out: {skipped.map(([k, n]) => `${n} ${GIVE_SKIP[k] || k}`).join(', ')}.</small>}
+            </div>
+          </div>
+        </div>
+      )}
+    </Modal>
   );
 }
 
@@ -264,7 +360,7 @@ export function CampaignsTab({ data, notify, refresh, preselect }: { data: Overv
   }
 
   const skipped = count ? Object.entries(count.skipped).filter(([, n]) => n > 0) : [];
-  const SKIP_LABEL: Record<string, string> = { optedOut: 'unsubscribed', alreadyHad: 'already had it', noContact: 'no email or phone', finished: 'applied or enrolled' };
+  const SKIP_LABEL: Record<string, string> = { optedOut: 'unsubscribed', alreadyHad: 'already had it', noContact: 'no email or phone', finished: 'applied or enrolled', notForThem: 'not for them', withSales: 'with an advisor or closed in the dialer' };
 
   return (
     <div className="nu-tab">
