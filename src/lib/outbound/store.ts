@@ -26,13 +26,23 @@ export const defaults = (): OutboundSettings => ({
   sendingOn: false, checkFirst: true, checkReplies: true, sendPerDay: 5,
   smtpHost: '', smtpPort: 465, smtpUser: '', smtpPass: '', imapHost: '', fromName: '', fromTitle: '', bookingLink: '', address: '', callsWith: '',
   magnets: MAGNETS(),
+  callAfterDays: 3, watchOn: true, added: [],
 });
 
 const settingsDoc = tenantDoc<OutboundSettings>('outbound-settings', defaults);
 
+/** The sign a certificate shows (added once to a workspace's own list of signs). */
+export const BBBEE_SIGN = 'Its B-BBEE certificate expires in the next six months, or has just expired (it plans its skills spend before the next verification)';
+
 export function settings(tenantId = currentTenantId()): OutboundSettings {
   const s = settingsDoc.get(tenantId);
   for (const [k, v] of Object.entries(defaults())) if ((s as unknown as Record<string, unknown>)[k] === undefined) (s as unknown as Record<string, unknown>)[k] = v;
+  // Once: a workspace with its own signs gets the certificate one too (taken out again, it stays out).
+  if (!s.added?.includes('bbbee-sign')) {
+    if (s.signals.trim() && !/b-?bb?ee/i.test(s.signals)) s.signals = `${s.signals.trim()}\n${BBBEE_SIGN}`;
+    s.added = [...(s.added || []), 'bbbee-sign'];
+    settingsDoc.save(tenantId);
+  }
   return s;
 }
 
@@ -79,6 +89,7 @@ export function saveSettings(p: Partial<Record<keyof OutboundSettings, unknown>>
     smtpHost: text(p.smtpHost, s.smtpHost, 120), smtpPort: num(p.smtpPort, s.smtpPort, 1, 65535), smtpUser: text(p.smtpUser, s.smtpUser, 160), smtpPass: secret(p.smtpPass, s.smtpPass), imapHost: text(p.imapHost, s.imapHost, 120),
     fromName: text(p.fromName, s.fromName, 80), fromTitle: text(p.fromTitle, s.fromTitle, 100), bookingLink: p.bookingLink !== undefined ? httpLink(p.bookingLink) : s.bookingLink, address: text(p.address, s.address, 300), callsWith: text(p.callsWith, s.callsWith, 120),
     magnets,
+    callAfterDays: num(p.callAfterDays, s.callAfterDays, 0, 20), watchOn: bool(p.watchOn, s.watchOn), added: s.added || [],
   };
   if (next.sizeMax < next.sizeMin) next.sizeMax = next.sizeMin;
   settingsDoc.set(next, tenantId);

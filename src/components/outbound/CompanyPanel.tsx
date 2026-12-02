@@ -58,6 +58,8 @@ export default function CompanyPanel({ id, data, act, onClose }: { id: string; d
             {c.concerns && <p className="ob-con"><Icon name="warn" size={12} /> {c.concerns}</p>}
             {c.scoreWhy && <p className="ob-dim">{c.scoreWhy}</p>}
             {c.facts.length > 0 && <><h4>What we know, and where it says so</h4><ul className="ob-list">{c.facts.map((f) => <li key={f.url + f.text}><span>{f.text} <a href={f.url} target="_blank" rel="noopener noreferrer nofollow" title={f.url}><Icon name="external" size={12} /></a></span></li>)}</ul></>}
+            {c.bbbee && <p className="ob-dim"><Icon name="badgeCheck" size={12} /> B-BBEE certificate{c.bbbee.level ? `: Level ${c.bbbee.level}` : ''}, expires {c.bbbee.expires} <a href={c.bbbee.url} target="_blank" rel="noopener noreferrer nofollow">(the certificate)</a></p>}
+            {c.call?.last && <p className="ob-dim"><Icon name="phoneCall" size={12} /> Called by {c.call.last.by}: {c.call.last.outcome.replace('_', ' ')}{c.call.last.note ? ` (${c.call.last.note})` : ''}{c.call.done ? `. ${c.call.done.charAt(0).toUpperCase()}${c.call.done.slice(1)}.` : ''}</p>}
             {Object.values(c.said).some(Boolean) && <><h4>What they told us</h4><dl className="ob-said">{([['need', 'Need'], ['people', 'People'], ['timing', 'When'], ['budget', 'Budget'], ['decider', 'Decides']] as const).filter(([k]) => c.said[k]).map(([k, l]) => <div key={k}><dt>{l}</dt><dd>{c.said[k]}</dd></div>)}</dl></>}
           </section>
           <Edit c={c} go={go} />

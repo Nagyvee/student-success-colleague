@@ -121,6 +121,10 @@ export interface Company {
   callAt?: string;
   value?: string;
   owner?: string;
+  /** Its B-BBEE certificate, as read: the level, when it expires (YYYY-MM-DD), where it is. */
+  bbbee?: { level: string; expires: string; url: string };
+  /** No answer to the first email: who called, and what came of it. */
+  call?: CallState;
   notes: string;
   said: Qualified;
   summary: string;
@@ -130,7 +134,24 @@ export interface Company {
 }
 
 /** One of our ideal companies. `pattern`: learn from it, never contact it (the team may be talking to it already). `research`: it may be researched and contacted too. */
-export interface IdealCompany { id: string; name: string; domain: string; sector: string; size: string; province: string; note: string; use: 'pattern' | 'research' }
+export interface IdealCompany { id: string; name: string; domain: string; sector: string; size: string; province: string; note: string; use: 'pattern' | 'research'; watch?: Watch }
+
+/** Something new about one of the team's companies: news, an advert or an announcement that shows a sign. */
+export interface WatchItem { text: string; sign: string; url: string; date: string; at: number }
+/** The weekly look at one of the team's companies: when, which pages were already seen, and what was new. */
+export interface Watch { checkedAt: number; seen: string[]; found: WatchItem[] }
+
+/** Who on the team a company belongs to, from its note ("the team is working it (Nkosi)"), or ''. */
+export const ownerOf = (note: string): string => /working it \(([^)]{2,40})\)/i.exec(note)?.[1].trim() || '';
+
+/** What a call after a silence came to. */
+export type CallOutcome = 'interested' | 'later' | 'no_answer' | 'not_interested' | 'wrong_number';
+export const CALL_OUTCOMES: { id: CallOutcome; label: string }[] = [
+  { id: 'interested', label: 'Interested: send it' }, { id: 'later', label: 'Call again in a month' }, { id: 'no_answer', label: 'No answer' },
+  { id: 'not_interested', label: 'Not interested' }, { id: 'wrong_number', label: 'Wrong number' },
+];
+/** No answer to the one email: a person calls. `due`: from when (again, after no answer). `done`: off the list, and why. */
+export interface CallState { tries: number; due?: number; last?: { at: number; by: string; outcome: CallOutcome; note: string }; done?: string }
 
 /** Something free we can give. `open`: what the first email offers. `yes`: sent once they are interested. */
 export interface Magnet { id: string; name: string; about: string; link: string; when: 'open' | 'yes'; on: boolean }
@@ -179,6 +200,12 @@ export interface OutboundSettings {
   address: string;
   callsWith: string;
   magnets: Magnet[];
+  /** Working days without an answer to the first email before a person calls them (0: never). */
+  callAfterDays: number;
+  /** Once a week, a look at each of the team's own companies for something new (news, adverts, a certificate). */
+  watchOn: boolean;
+  /** One-time changes already made to these settings (so one a person undid is not made again). */
+  added?: string[];
 }
 
 export interface Candidate { name: string; website: string; domain: string; why: string; url: string; from: 'research' | 'ideal'; /** The sign it was found for. */ sign?: string }
@@ -205,6 +232,11 @@ export interface RunState {
   lastFind?: string;
   /** The last "Find 5 now", counted: what it looked at, what was good enough, why the rest were not, and why it stopped. */
   find?: FindTally;
+  /** The weekly watch on the team's companies: the last one looked at, and the day its news last went to Discord. */
+  lastWatchAt?: number;
+  watchPostedDay?: string;
+  /** The day the companies to call were last posted to Discord. */
+  callPostedDay?: string;
   lastSendAt: number;
   /** The mailbox refused: nothing is sent before this. */
   pausedUntil?: number;
@@ -214,6 +246,6 @@ export interface RunState {
 }
 
 /** What the AI was asked for: to find names, to read about a company, to write. */
-export type AskKind = 'find' | 'read' | 'write';
+export type AskKind = 'find' | 'read' | 'write' | 'watch';
 
 export interface Spend { month: string; usd: number; searches: number; calls: number; companies: number; days: Record<string, number>; kinds?: Partial<Record<AskKind, { usd: number; calls: number }>>; /** The same, weighed to the last thirty companies or so. */ lately?: { usd: number; companies: number } }

@@ -744,3 +744,130 @@ test('a long search is carried on, a refusal is an error, and page text is never
   ai = () => ({ content: [], stop_reason: 'refusal' });
   await assert.rejects(m.ask.ask({ system: 's', prompt: 'p' }), /declined/);
 }));
+
+test('a B-BBEE certificate that expires soon is a sign: found on the site, opened by the AI, its date checked here', () => T(async () => {
+  // A workspace with its own signs gets the certificate one, once (taken out, it stays out).
+  const s0 = m.st.settings();
+  s0.added = []; s0.signals = 'Hiring juniors\nGrowing fast';
+  assert.match(m.st.settings().signals, /\nIts B-BBEE certificate expires in the next six months/);
+  s0.signals = 'Hiring juniors';
+  assert.equal(m.st.settings().signals, 'Hiring juniors');
+  s0.signals = '';
+
+  const s = m.st.settings();
+  const pdf = 'https://good.co.za/wp-content/uploads/B-BBEE-Certificate-2026.pdf';
+  const opened = (u: string) => u === pdf;
+  const near = m.re.certFact({ level: 'Level 2', expires: '2027-03-15', url: pdf }, s, opened, NOW);
+  assert.deepEqual(near.cert, { level: '2', expires: '2027-03-15', url: pdf });
+  assert.match(near.fact!.text, /^Its B-BBEE certificate \(Level 2\) expires on 15 March 2027/);
+  assert.match(near.fact!.sign!, /B-BBEE certificate expires/);
+  assert.equal(m.re.certFact({ expires: '2028-02-01', url: pdf }, s, opened, NOW).fact, null, 'a year away is not a sign yet');
+  assert.match(m.re.certFact({ expires: '2026-10-20', url: pdf }, s, opened, NOW).fact!.text, /expired on 20 October 2026/);
+  assert.deepEqual(m.re.certFact({ expires: '2027-03-15', url: 'https://good.co.za/other.pdf' }, s, opened, NOW), { cert: null, fact: null }, 'only a certificate that was really opened');
+  assert.equal(m.re.certFact({ expires: 'March 2027', url: pdf }, s, opened, NOW).cert, null);
+
+  // Read from the site: the link to the certificate (a PDF) is opened by the AI; the number comes from the contact page.
+  const long = (t: string) => `<p>${t} ${'We deliver parcels across South Africa every day. '.repeat(12)}</p>`;
+  sites = { 'https://good.co.za/': `${long('Good Co couriers')}<a href="/wp-content/uploads/B-BBEE-Certificate-2026.pdf">Our B-BBEE certificate</a><a href="/contact">Contact</a>`, 'https://good.co.za/contact': long('Call us on 031 555 1234, or write to hr@good.co.za') };
+  const answer = { ...ANSWER, score: 7, employees: '', facts: [{ text: 'A courier company', sign: 0, url: 'https://good.co.za/' }], contact: { name: '', role: '', email: 'hr@good.co.za', phone: '' }, bbbee: { level: 'Level 2', expires: '2027-03-15', url: pdf } };
+  ai = (r) => ({ content: r.tools?.some((t) => t.type.startsWith('web_search')) ? [searched('https://news.example/good'), json(answer)] : [read(pdf, 'B-BBEE Level 2 Contributor. Valid until 15 March 2027.'), json(answer)] });
+  const { company: c } = await m.re.research(CAND);
+  assert.match(String(asked[0].messages[0].content), /Its B-BBEE certificate is here: https:\/\/good\.co\.za\/wp-content\/uploads\/B-BBEE-Certificate-2026\.pdf/);
+  assert.deepEqual(asked[0].tools!.map((t) => [t.type, t.max_uses]), [['web_fetch_20250910', 1]]);
+  assert.deepEqual(c!.bbbee, { level: '2', expires: '2027-03-15', url: pdf });
+  assert.match(c!.facts[0].text, /^Its B-BBEE certificate \(Level 2\) expires on 15 March 2027/);
+  assert.ok(c!.facts[0].sign);
+  assert.equal(c!.score, 7, 'a checked sign: not held at 5');
+  assert.equal(c!.contact.phone, '031 555 1234', 'the number from its own contact page');
+}));
+
+test('no answer to our email: after three working days a person calls, with the number, who to ask for and what to say', () => T(async () => {
+  const calls = await import('../src/lib/outbound/calls');
+  const c = await contacted({ contact: { name: 'Sipho Khumalo', role: 'HR', email: 'hr@fastfreight.co.za', phone: '031 555 1234', source: 'https://fastfreight.co.za/contact' } });
+  const s = m.st.settings();
+  // NOW is a Wednesday: Thursday, Friday, then Monday is the third working day.
+  assert.equal(calls.workingDaysSince(NOW, NOW + 2 * DAY), 2);
+  assert.equal(calls.workingDaysSince(NOW, NOW + 5 * DAY), 3);
+  assert.equal(calls.callDue(c, s, NOW + 2 * DAY), false);
+  assert.equal(calls.callDue(c, s, NOW + 5 * DAY), true);
+  assert.equal(calls.callDue({ ...c, contact: { ...c.contact, phone: '' } }, s, NOW + 5 * DAY), false, 'no number: nothing to call');
+  assert.equal(calls.callDue(c, { callAfterDays: 0 }, NOW + 5 * DAY), false, 'switched off');
+  const b = calls.callBrief(c);
+  assert.match(b.opener, /^Hi Sipho, it's \[your name\] from .+\. I emailed you on Wednesday 25 November about our free report: may I send it to you\?$/);
+  assert.deepEqual(b.lines.slice(0, 3), ['Ask for: Sipho Khumalo (HR)', 'Emailed Wednesday 25 November to hr@fastfreight.co.za: "A report for your Durban depot"', 'Why them: They opened a depot in Durban in October']);
+
+  // Each weekday morning, once, in the B2B channel.
+  assert.equal(await calls.postCalls('default', NOW + 5 * DAY), 1);
+  assert.match(String(posts.at(-1)!.content), /^📞 \*\*1 company to call today\*\*: no answer to our email after 3 working days\. For Thabile\.[\s\S]*\*\*Fast Freight\*\* · 031 555 1234 · Sipho Khumalo \(HR\)/);
+  assert.equal(await calls.postCalls('default', NOW + 5 * DAY + H), 0);
+
+  // No answer: again in two working days, three times at most.
+  await calls.noteCall(c, 'no_answer', 'Thabile', '', 'default', NOW + 5 * DAY);
+  assert.equal(calls.callDue(c, s, NOW + 5 * DAY + H), false);
+  assert.equal(calls.callDue(c, s, NOW + 7 * DAY), true);
+  assert.match(calls.callBrief(c).lines.join('\n'), /Last call: no answer \(Thabile, Monday 30 November\)/);
+  await calls.noteCall(c, 'no_answer', 'Thabile', '', 'default', NOW + 7 * DAY);
+  await calls.noteCall(c, 'no_answer', 'Thabile', '', 'default', NOW + 9 * DAY);
+  assert.equal(c.call!.done, 'no answer to three calls');
+  assert.equal(calls.callDue(c, s, NOW + 20 * DAY), false);
+
+  // A call planned for later keeps it open past the three weeks a silence is usually closed after.
+  const d = await contacted({ name: 'Later Co', domain: 'later.co.za', contact: { name: '', role: '', email: 'info@later.co.za', phone: '011 555 0000', source: 'x' } });
+  await calls.noteCall(d, 'later', 'Thabile', 'Busy until January', 'default', NOW + 5 * DAY);
+  await m.out.keepWarm('default', NOW + 22 * DAY);
+  assert.equal(m.st.getCompany(d.id)!.stage, 'contacted');
+  assert.equal(calls.callDue(d, s, NOW + 36 * DAY), true);
+
+  // Not interested: never again.
+  await calls.noteCall(d, 'not_interested', 'Thabile', '', 'default', NOW + 36 * DAY);
+  assert.deepEqual([d.stage, d.consent], ['lost', 'no']);
+}));
+
+test('interested on the phone: Thuso emails what was offered, and the conversation carries on', () => T(async () => {
+  const calls = await import('../src/lib/outbound/calls');
+  const c = await contacted({ contact: { name: 'Sipho Khumalo', role: 'HR', email: 'hr@fastfreight.co.za', phone: '031 555 1234', source: 'x' } });
+  ai = () => ({ content: [json({ intent: 'yes', said: { need: '', people: 'about 12' }, summary: 'Interested on the phone: 12 planners', magnets: [], reply: 'Hi Sipho,\n\nThank you for taking Thabile\'s call. Here is the report we spoke about. When would the twelve planners start?' })] });
+  await calls.noteCall(c, 'interested', 'Thabile', 'Wants it for 12 planners', 'default', NOW + 5 * DAY);
+  assert.deepEqual([c.consent, c.stage, c.call!.done], ['yes', 'talking', 'interested']);
+  assert.match(c.thread.find((x) => x.who === 'them')!.text, /^\[A phone call with Thabile\] They are interested: please send what we offered\. Wants it for 12 planners/);
+  const reply = c.thread.at(-1)!;
+  assert.deepEqual([reply.who, reply.status, reply.magnets], ['us', 'draft', ['mg_report']]);
+  assert.equal(calls.callDue(c, m.st.settings(), NOW + 10 * DAY), false);
+}));
+
+test('the team\'s companies, once a week: only what is new, about them, really in the search results, to whoever owns it', () => T(async () => {
+  const w = await import('../src/lib/outbound/watch');
+  const ideal = (id: string, name: string, note: string, use: 'pattern' | 'research' = 'pattern') => ({ id, name, domain: `${id}.co.za`, sector: '', size: '', province: '', note, use });
+  m.st.saveIdeals([ideal('hol', 'Hollard Group', 'FS & IT (Tier 1); the team is working it (Nkosi)'), ideal('ok', 'Ok To Contact', '', 'research'), ideal('shp', 'Shoprite', '')]);
+  assert.deepEqual(w.watched().map((x) => x.name), ['Hollard Group', 'Shoprite']);
+  ai = () => ({ content: [searched('https://news.example/hollard-ai', 'https://news.example/old'), json({ items: [
+    { text: 'Hollard announced an AI skills programme for 300 staff (November 2026)', sign: 5, url: 'https://news.example/hollard-ai', date: '2026-11-20' },
+    { text: 'Never came up in the search', sign: 1, url: 'https://never.example/x', date: '2026-11-21' },
+    { text: 'No sign at all', sign: 0, url: 'https://news.example/hollard-ai', date: '2026-11-21' },
+    { text: 'A year old', sign: 1, url: 'https://news.example/old', date: '2025-10-01' },
+  ] })] });
+  const found = await w.watchOne(w.watched()[0], 'default', NOW);
+  assert.deepEqual(found.map((i) => i.url), ['https://news.example/hollard-ai']);
+  assert.deepEqual(asked[0].tools!.map((t) => [t.type, t.max_uses]), [['web_search_20250305', 1]]);
+  assert.match(String(asked[0].messages[0].content), /about this company itself, published since 2026-10-11/);
+  // The B2B channel, from 16:00, once a day, under whoever owns it.
+  assert.equal(await w.postWatch('default', NOW + 2 * H), 0, 'not before 16:00');
+  assert.equal(await w.postWatch('default', NOW + 7 * H), 1);
+  assert.match(String(posts.at(-1)!.content), /^🔭 \*\*Something new about the team's companies\*\* \(1\)[\s\S]*\*\*Nkosi\*\*\n• \*\*Hollard Group\*\*: Hollard announced an AI skills programme/);
+  assert.equal(await w.postWatch('default', NOW + 8 * H), 0);
+  // A week later, the same page is not new; and only since the last look.
+  assert.deepEqual(await w.watchOne(w.watched()[0], 'default', NOW + 7 * DAY), []);
+  assert.match(String(asked.at(-1)!.messages[0].content), /published since 2026-11-22/, 'from a little before the last look');
+
+  // When: after the day's research, spread over the week, one at a time.
+  asked.length = 0;
+  const run = m.st.runState();
+  assert.equal(await w.watchStep('default', NOW + 2 * H), '', 'research comes first');
+  Object.assign(run, { day: m.st.sastDay(NOW), done: true, lastWatchAt: 0 });
+  assert.match(await w.watchStep('default', NOW + 2 * H), /about Shoprite/);
+  assert.equal(await w.watchStep('default', NOW + 2 * H + 10_000), '', 'one at a time');
+  assert.equal(asked.length, 1);
+  m.st.saveSettings({ watchOn: false });
+  run.lastWatchAt = 0;
+  assert.equal(await w.watchStep('default', NOW + 3 * H), '', 'switched off');
+}));

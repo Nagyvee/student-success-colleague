@@ -407,7 +407,8 @@ const NO_ANSWER = 21 * DAY;
 export async function keepWarm(tenantId = currentTenantId(), now = Date.now()): Promise<number> {
   let n = 0;
   for (const c of companies(tenantId)) {
-    if (c.stage === 'contacted' && c.consent === 'asked' && (c.contactedAt || now) < now - NO_ANSWER) { setStage(c, 'lost', { lostReason: 'No answer' }); continue; }
+    // Never while a call is still planned ("call again in a month").
+    if (c.stage === 'contacted' && c.consent === 'asked' && (c.contactedAt || now) < now - NO_ANSWER && !(c.call && !c.call.done && c.call.due)) { setStage(c, 'lost', { lostReason: c.call?.done ? `No answer (${c.call.done})` : 'No answer' }); continue; }
     if ((c.stage !== 'talking' && c.stage !== 'qualified') || c.consent !== 'yes' || c.nurtured >= MAX_NURTURE || (c.lastAt || now) > now - QUIET) continue;
     if (c.thread.some((m) => m.status === 'draft' || m.status === 'ready') || c.thread.filter((m) => m.status === 'sent' || m.status === 'in').at(-1)?.who !== 'us') continue;
     if (mayNotWrite(c, 'nurture', tenantId)) continue;

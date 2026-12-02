@@ -92,12 +92,31 @@ export async function learnIdeals(): Promise<{ ok: boolean; detail: string }> {
 
 const SIGNALS = [
   'advertising for juniors, interns, learners or graduates', 'running or announcing learnerships or skills programmes', 'growing: new branches, contracts, clients or funding',
-  'hiring software, data, IT support or cybersecurity people', 'moving to new systems or going digital', 'publishing a B-BBEE certificate or skills development spend',
+  'hiring software, data, IT support or cybersecurity people', 'moving to new systems or going digital',
+  'its B-BBEE certificate expires in the next six months or has just expired, or it publishes its skills development spend',
 ];
 
-const signsOf = (s: OutboundSettings) => (s.signals.trim() ? s.signals.split(/\n+/).map((x) => x.trim()).filter(Boolean) : SIGNALS);
+/** Its B-BBEE certificate, as the AI read it, checked here: a sign when it expires within six months or expired in the last two.
+ *  The fact points at the certificate, which must be a page that was really opened. */
+export function certFact(v: unknown, s: OutboundSettings, opened: (url: string) => boolean, now = Date.now()): { cert: { level: string; expires: string; url: string } | null; fact: Fact | null } {
+  const o = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
+  const url = httpLink(o.url);
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(str(o.expires));
+  if (!url || !m || !opened(url)) return { cert: null, fact: null };
+  const when = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 21, 59);
+  if (!Number.isFinite(when)) return { cert: null, fact: null };
+  const level = str(o.level, 30).replace(/^level\s*/i, '');
+  const cert = { level, expires: m[0], url };
+  const days = (when - now) / 86_400_000;
+  const sign = signsOf(s).find((x) => /b-?bb?ee/i.test(x)) || '';
+  if (!sign || days > 183 || days < -60) return { cert, fact: null };
+  const on = new Date(when).toLocaleDateString('en-ZA', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Johannesburg' });
+  return { cert, fact: { text: `Its B-BBEE certificate${level ? ` (Level ${level})` : ''} ${days >= 0 ? `expires on ${on}` : `expired on ${on}`}, so its next verification, and the skills spend that counts towards it, is coming up`, url, sign } };
+}
+
+export const signsOf = (s: OutboundSettings) => (s.signals.trim() ? s.signals.split(/\n+/).map((x) => x.trim()).filter(Boolean) : SIGNALS);
 /** The sign with this number (or said in its own words), or ''. */
-const signAt = (s: OutboundSettings, v: unknown): string => {
+export const signAt = (s: OutboundSettings, v: unknown): string => {
   const t = str(v).toLowerCase();
   const n = /^\D{0,6}(\d{1,2})\b/.exec(t);
   return (n ? signsOf(s)[Number(n[1]) - 1] : t.length > 8 ? signsOf(s).find((x) => x.toLowerCase().startsWith(t.slice(0, 40))) : '') || '';
@@ -137,7 +156,7 @@ export function angleOf(s: OutboundSettings, n: number): string {
   return idea ? `${idea} (${place})` : `${[pick(split(s.sectors), 1) || 'companies like our ideal ones', `in ${place}`, pick(signs, 5)].join(', ')}`;
 }
 
-const seenIn = (a: Answer, url: string) => { const u = httpLink(url); return Boolean(u) && [...a.urls].some((x) => httpLink(x).replace(/[#?].*$/, '').replace(/\/$/, '') === u.replace(/[#?].*$/, '').replace(/\/$/, '')); };
+export const seenIn = (a: Pick<Answer, 'urls'>, url: string) => { const u = httpLink(url); return Boolean(u) && [...a.urls].some((x) => httpLink(x).replace(/[#?].*$/, '').replace(/\/$/, '') === u.replace(/[#?].*$/, '').replace(/\/$/, '')); };
 const hostSeen = (a: Answer, domain: string) => [...a.urls].some((x) => domainOf(x) === domain || domainOf(x).endsWith(`.${domain}`));
 
 /** The words that tell this company from another ("Lesco" in "Lesco Manufacturing (Pty) Ltd"). */
@@ -225,6 +244,19 @@ const PEOPLE = /^(hr|h\.r|humanresources|human\.resources|people|talent|careers?
 const SELLING = /^(sales|marketing|support|service\w*|accounts?|billing|orders?|quotes?|bookings?|media|press|pr|helpdesk|tech\w*)([._-][a-z0-9]+)?@/i;
 const unmask = (t: string) => t.toLowerCase().replace(/\s*[[(]\s*at\s*[\])]\s*/g, '@').replace(/\s*[[(]\s*dot\s*[\])]\s*/g, '.');
 
+// A South African number as pages write it: +27 11 555 1234, (011) 555-1234, 0861 123 456.
+const PHONE = /(?:\+27[\s.-]?\(?0?\)?|\b0)(?:\(?\d{2}\)?[\s.-]?\d{3}[\s.-]?\d{4}|8[06]\d[\s.-]?\d{3}[\s.-]?\d{3})\b/g;
+const digits = (v: string) => v.replace(/\D/g, '').replace(/^27/, '0');
+
+/** A number to call them on, from their own pages (the contact page first): the one the AI read when it is really there. */
+export function bestPhone(a: Pick<Answer, 'pages'>, said: string): string {
+  const pages = [...a.pages].sort(([x], [y]) => Number(/contact/i.test(y)) - Number(/contact/i.test(x)));
+  const all = pages.flatMap(([, t]) => t.match(PHONE) || []).map((x) => x.replace(/\s+/g, ' ').trim());
+  const want = digits(said);
+  if (want.length >= 10 && all.some((x) => digits(x) === want)) return said;
+  return all.find((x) => digits(x).length === 10) || '';
+}
+
 /** The best address its own pages give: the named person's, then HR or careers, then info@, and sales@ only when nothing else is there. */
 export function bestAddress(a: Pick<Answer, 'pages'>, domain: string, person: string, said: string): { email: string; source: string } {
   const own = (d: string) => Boolean(domain) && (d === domain || d.endsWith(`.${domain}`) || domain.endsWith(`.${d}`));
@@ -255,7 +287,7 @@ export function onAPage(a: Pick<Answer, 'pages'>, email: string): string {
 
 /** What is asked about a company, and how it is scored. */
 const answerIn = (open: { id: string }[]) => `End with one JSON object in a code block:
-{"name": "as they write it", "what": "what they do, one sentence", "sector": "what it really does, in two or three words", "city": "", "province": "", "employees": "the number only, as the source says: 'about 80' or '50-100', or ''", "facts": [{"text": "one specific, recent fact, the strongest first", "sign": the number of the sign it shows, or 0 when it shows none (its size, offices, age or products show none), "url": "the page it is on"}], "fit": ["up to 3 reasons they would train people with us"], "concerns": "what speaks against it, one short sentence, or ''", "service": "what we would offer first, in two to six words", "sellsTraining": true when it sells training, runs an academy for others, or is a recruiter or staffing firm, else false, "magnet": "${open.map((x) => x.id).join('" or "') || ''}", "like": ["up to 2 of our ideal companies it resembles"], "contact": {"name": "who decides on training (HR, L&D, operations or the owner), if a page names them", "role": "", "email": "their address or the company's general one (HR or info rather than sales), only if it is written on a page", "phone": ""}, "score": 1-10, "scoreWhy": "one line"}
+{"name": "as they write it", "what": "what they do, one sentence", "sector": "what it really does, in two or three words", "city": "", "province": "", "employees": "the number only, as the source says: 'about 80' or '50-100', or ''", "facts": [{"text": "one specific, recent fact, the strongest first", "sign": the number of the sign it shows, or 0 when it shows none (its size, offices, age or products show none), "url": "the page it is on"}], "fit": ["up to 3 reasons they would train people with us"], "concerns": "what speaks against it, one short sentence, or ''", "service": "what we would offer first, in two to six words", "sellsTraining": true when it sells training, runs an academy for others, or is a recruiter or staffing firm, else false, "magnet": "${open.map((x) => x.id).join('" or "') || ''}", "like": ["up to 2 of our ideal companies it resembles"], "contact": {"name": "who decides on training (HR, L&D, operations or the owner), if a page names them", "role": "", "email": "their address or the company's general one (HR or info rather than sales), only if it is written on a page", "phone": ""}, "score": 1-10, "scoreWhy": "one line", "bbbee": {"level": "only from a B-BBEE certificate you opened, else leave this object empty", "expires": "YYYY-MM-DD it expires", "url": "the certificate's address"}}
 Score: 8 or more for a strong sign in the last year (AI, new systems, technical hiring, or a learnership in IT, data or digital work), the right size and someone to write to; 7 for a strong sign and the right size; 6 for any other clear sign in the last year. A sign is about this company itself (its own pages, or news or an advert about it), never a guide or list about its whole industry. A size nobody publishes lowers nothing, unless something shows it is far outside ours. 5 or less when it only fits on paper or the sign is older; 4 or less when training is decided abroad or by a bigger group, or its own training department does it all. If the website does not work or it is not a South African company, answer {"score": 0, "scoreWhy": "why"}.`;
 
 /** Worth a paid search to check it. */
@@ -271,7 +303,8 @@ export async function research(cand: Candidate, tenantId = currentTenantId()): P
   const system = `You research one company for the sales team of ${getAcademyContext(tenantId).academyName}, a South African academy. Short, factual, commercial. Every fact carries the address of the page it is on. Today is ${new Date().toISOString().slice(0, 10)}.`;
   const about = `${wanted(s)}\n${open.length ? `What we can offer for free first: ${open.map((x) => `${x.name} [${x.id}]${x.about ? `: ${x.about}` : ''}`).join('; ')}` : ''}\n\nThe company: ${cand.name} (${cand.website}). ${cand.why}\n${like.length ? `Our ideal companies, to compare: ${like.join(', ')}.` : ''}`;
   // Its site, read here and sent once; where it was named, when that is another page.
-  const site = await readSite(cand.website);
+  const found: { cert?: string } = {};
+  const site = await readSite(cand.website, 6, found);
   if (site.size && ![...site].some(([url, text]) => isNamed(`${url} ${text}`, cand.name)) && cand.from !== 'ideal') return { company: null, why: 'that website is not theirs' };
   // Where its sign was seen (a job board, a news page): read here, or else opened by the AI. Without it the sign
   // cannot be checked, and a company without a checked sign never scores above 5.
@@ -279,12 +312,17 @@ export async function research(cand: Candidate, tenantId = currentTenantId()): P
   let signRead = false;
   if (site.size && signPage) { const t = around(await readPage(signPage, 60_000), tellWords(cand.name)[0] || cand.name); if (t) { site.set(signPage, t); signRead = true; } }
   const openSign = signPage && !signRead ? `\n\nAlso open this page, where it was named, and use what it says about ${cand.name}: ${signPage}` : '';
+  // Its B-BBEE certificate (a PDF, mostly): opened by the AI for its level and the day it expires.
+  const openCert = found.cert ? `\n\nIts B-BBEE certificate is here: ${found.cert}. Open it and give its level and the day it expires in "bbbee".` : '';
+  const toOpen = Number(Boolean(openSign)) + Number(Boolean(openCert));
   let a: Answer;
   let j: Record<string, unknown> | null;
+  let cert: unknown;
   if (site.size) {
-    a = await ask({ system, prompt: `${about}\n\nPages read today:\n${[...site].map(([url, text]) => `=== ${url}\n${text}`).join('\n\n')}${openSign}\n\n${answerIn(open)}`, kind: 'read', maxTokens: 3000, ...(openSign ? { fetches: 1, pageTokens: 3000 } : {}) });
+    a = await ask({ system, prompt: `${about}\n\nPages read today:\n${[...site].map(([url, text]) => `=== ${url}\n${text}`).join('\n\n')}${openSign}${openCert}\n\n${answerIn(open)}`, kind: 'read', maxTokens: 3000, ...(toOpen ? { fetches: toOpen, pageTokens: 3000 } : {}) });
     for (const [url, text] of site) { a.pages.set(url, text); a.urls.add(url); }
     j = jsonOf<Record<string, unknown>>(a);
+    cert = j?.bbbee;
     if (j && j.sellsTraining !== true && Number(j.score) >= PROMISING) {
       // Good so far: one search for what its own pages do not say.
       const b = await ask({ system, prompt: `${about}\n\nWhat its website says:\n${JSON.stringify(j)}\n\nSearch the web once for what that leaves open: how many people it has in South Africa, whether it belongs to a bigger group, and what it did in the last year. Then give the whole answer again, corrected: keep the facts above that still hold, with their pages, and the contact.\n\n${answerIn(open)}`, kind: 'read', searches: 1, maxTokens: 3500 });
@@ -299,10 +337,15 @@ export async function research(cand: Candidate, tenantId = currentTenantId()): P
   }
   if (!j) return { company: null, why: 'the AI gave no usable answer' };
   let score = Math.max(0, Math.min(10, Math.round(Number(j.score) || 0)));
+  const opened = (url: string) => seenIn(a, url) || a.pages.has(url);
   const facts: Fact[] = (Array.isArray(j.facts) ? j.facts as Record<string, unknown>[] : [])
-    .map((f) => ({ text: str(f?.text, 300), url: httpLink(f?.url), sign: signAt(s, f?.sign) })).filter((f) => f.text && (seenIn(a, f.url) || a.pages.has(f.url)))
-    // One that shows a sign comes first: it is what an email starts with.
-    .sort((x, y) => Number(Boolean(y.sign)) - Number(Boolean(x.sign))).slice(0, 6);
+    .map((f) => ({ text: str(f?.text, 300), url: httpLink(f?.url), sign: signAt(s, f?.sign) })).filter((f) => f.text && opened(f.url));
+  // The certificate, checked here (the date decides, not the AI): a sign of its own when it is due.
+  const bee = certFact(j.bbbee || cert, s, opened);
+  if (bee.fact) facts.unshift(bee.fact);
+  // One that shows a sign comes first: it is what an email starts with.
+  facts.sort((x, y) => Number(Boolean(y.sign)) - Number(Boolean(x.sign)));
+  facts.splice(6);
   if (score < 1) return { company: null, why: str(j.scoreWhy, 160) || 'not a fit' };
   if (j.sellsTraining === true && cand.from !== 'ideal') return { company: null, why: 'it sells training or staff itself' };
   if (!facts.length) return { company: null, why: 'nothing about it could be checked on a page' };
@@ -321,7 +364,8 @@ export async function research(cand: Candidate, tenantId = currentTenantId()): P
     name, domain: cand.domain, website: cand.website, from: cand.from, what: str(j.what, 300), sector: str(j.sector, 80), city: brief(str(j.city).split(/[(;]/)[0], 40).trim(), province: str(j.province, 60), size, employees,
     facts, fit: list(j.fit, 3, 200), concerns: brief(j.concerns, 240), service: brief(str(j.service).split(/[(;:]/)[0], 60).trim(), magnetId: open.some((x) => x.id === j.magnet) ? String(j.magnet) : open[0]?.id || '',
     like: list(j.like, 2, 120).filter((x) => like.some((y) => nameKey(y) === nameKey(x))),
-    contact: { name: str(c.name, 80), role: str(c.role, 80), email: pick.email, phone: str(c.phone, 40), source: pick.source }, score, scoreWhy: str(j.scoreWhy, 240),
+    contact: { name: str(c.name, 80), role: str(c.role, 80), email: pick.email, phone: bestPhone(a, str(c.phone, 40)), source: pick.source }, score, scoreWhy: str(j.scoreWhy, 240),
+    ...(bee.cert ? { bbbee: bee.cert } : {}),
   });
   return { company, why: '' };
 }

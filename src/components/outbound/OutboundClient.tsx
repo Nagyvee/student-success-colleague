@@ -3,7 +3,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import Icon from '@/components/Icon';
 import { Chip, Empty, Notice } from '@/components/nurture/ui';
-import { PIPELINE, STAGE_LABEL, generalAddress, onList, peopleOf, type Stage } from '@/lib/outbound/types';
+import { CALL_OUTCOMES, PIPELINE, STAGE_LABEL, generalAddress, onList, peopleOf, type Stage } from '@/lib/outbound/types';
 import { outboundPost, useOutbound, type CompanyRow, type Overview } from './api';
 import CompanyPanel from './CompanyPanel';
 import IdealTab from './IdealTab';
@@ -118,6 +118,15 @@ function Today({ data, act, open, go }: { data: Overview; act: Act; open: (id: s
         </section>
       )}
 
+      {data.calls.length > 0 && (
+        <section className="pg-card">
+          <div className="pg-card-h">
+            <div><h2><Icon name="phoneCall" size={16} /> Call them ({data.calls.length})</h2><p className="pg-sub">No answer to our email after {data.callAfterDays} working days. We may email a company only once before it answers, so a person calls instead. Each one has its number, who to ask for, and what to say. Say what came of the call: interested sends them what we offered, by email.</p></div>
+          </div>
+          <div className="ob-calls">{data.calls.map((c) => <CallRow key={c.id} c={c} act={act} open={() => open(c.id)} />)}</div>
+        </section>
+      )}
+
       <section className="pg-card">
         <div className="pg-card-h">
           <div>
@@ -162,6 +171,40 @@ function Today({ data, act, open, go }: { data: Overview; act: Act; open: (id: s
         </section>
       )}
     </div>
+  );
+}
+
+/** One company to call: the number, who to ask for, what to say, and what came of it. */
+function CallRow({ c, act, open }: { c: Overview['calls'][number]; act: Act; open: () => void }) {
+  const [outcome, setOutcome] = useState('');
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  async function save() {
+    setBusy(true);
+    await act({ action: 'callOutcome', id: c.id, outcome, note });
+    setBusy(false);
+  }
+  return (
+    <article className="ob-call">
+      <div className="ob-call-h">
+        <button type="button" className="ob-call-name" onClick={open}><b>{c.name}</b><Icon name="chevronRight" size={14} /></button>
+        <a className="btn primary sm" href={`tel:${c.contact.phone.replace(/[^\d+]/g, '')}`}><Icon name="phone" size={13} /> {c.contact.phone}</a>
+      </div>
+      <ul className="ob-call-lines">{c.brief.lines.map((l, i) => <li key={i}>{l}</li>)}</ul>
+      <div className="ob-call-say">
+        <span><b>What to say:</b> {c.brief.opener}</span>
+        <button type="button" className="btn ghost sm" onClick={() => { void navigator.clipboard?.writeText(c.brief.opener).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); }}><Icon name={copied ? 'check' : 'copy'} size={12} /> {copied ? 'Copied' : 'Copy'}</button>
+      </div>
+      <div className="ob-call-out">
+        <select className="in" value={outcome} onChange={(e) => setOutcome(e.target.value)} aria-label={`What came of the call to ${c.name}`}>
+          <option value="">What came of the call?</option>
+          {CALL_OUTCOMES.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+        </select>
+        <input className="in" value={note} onChange={(e) => setNote(e.target.value)} placeholder="A note (optional): who you spoke to, what they said" aria-label="A note about the call" maxLength={400} />
+        <button type="button" className="btn primary sm" disabled={!outcome || busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save'}</button>
+      </div>
+    </article>
   );
 }
 

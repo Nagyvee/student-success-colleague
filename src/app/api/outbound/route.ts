@@ -10,7 +10,9 @@ import { postTest } from '@/lib/outbound/discord';
 import { approve, compose, draftFirst, draftProblems, mailer, mayNotWrite, notFit, officeHours, reject, sendMessage, sendingBlocked, stopFor } from '@/lib/outbound/outreach';
 import { addIdeals, isRejectReason, learnIdeals } from '@/lib/outbound/research';
 import { findNow, researchBlocked } from '@/lib/outbound/run';
-import { PIPELINE, REJECT_REASONS, STAGE_LABEL, type Company, type Stage } from '@/lib/outbound/types';
+import { CALL_OUTCOMES, PIPELINE, REJECT_REASONS, STAGE_LABEL, ownerOf, type Company, type Stage } from '@/lib/outbound/types';
+import { callBrief, dueCalls, noteCall } from '@/lib/outbound/calls';
+import { WATCH_USD, watched } from '@/lib/outbound/watch';
 import { blankCompany, blockedReason, companies, domainOf, getCompany, httpLink, ideals, log, missingForResearch, missingForSending, publicSettings, room, runState, sastDay, saveCompany, saveIdeals, saveSettings, setStage, settings, spend, usdEach } from '@/lib/outbound/store';
 
 export const dynamic = 'force-dynamic';
@@ -29,6 +31,7 @@ const row = (c: Company) => ({
   id: c.id, name: c.name, website: c.website, what: c.what, sector: c.sector, city: c.city, province: c.province, size: c.size, score: c.score, scoreWhy: c.scoreWhy, fit: c.fit, concerns: c.concerns, facts: c.facts, service: c.service, like: c.like,
   contact: c.contact, stage: c.stage, from: c.from, foundAt: c.foundAt, listedOn: c.listedOn, consent: c.consent, rejectReason: c.rejectReason || '', lostReason: c.lostReason || '', decidedBy: c.decidedBy || '', contactedAt: c.contactedAt || 0, lastAt: c.lastAt || 0, callAt: c.callAt || '', value: c.value || '', owner: c.owner || '', summary: c.summary, said: c.said,
   drafts: c.thread.filter((m) => m.status === 'draft').length, ready: c.thread.filter((m) => m.status === 'ready').length, failed: c.thread.find((m) => m.status === 'failed')?.error || '', answered: c.thread.some((m) => m.who === 'them'),
+  bbbee: c.bbbee || null, call: c.call || null,
 });
 export type CompanyRow = ReturnType<typeof row>;
 
@@ -50,8 +53,22 @@ function overview(manager: boolean) {
     counts: Object.fromEntries(PIPELINE.map((p) => [p.id, all.filter((c) => c.stage === p.id).length])) as Record<Stage, number>,
     looked: all.length,
     companies: shown.sort((a, b) => (b.listedOn || '').localeCompare(a.listedOn || '') || b.score - a.score || b.foundAt - a.foundAt).slice(0, 1500).map(row),
-    ideals: ideals().slice(0, 1000),
+    // What was already seen stays on the server; the page needs when, and what was new.
+    ideals: ideals().slice(0, 1000).map(({ watch, ...x }) => ({ ...x, ...(watch ? { watch: { checkedAt: watch.checkedAt, found: watch.found.slice(0, 3) } } : {}) })),
     rejectReasons: REJECT_REASONS,
+    // No answer to our email: who to call, with what to say.
+    calls: dueCalls().slice(0, 60).map((c) => ({ ...row(c), brief: callBrief(c) })),
+    callAfterDays: s.callAfterDays,
+    // The weekly look at the team's own companies.
+    watch: (() => {
+      const now = Date.now();
+      const list = watched();
+      return {
+        on: s.watchOn, total: list.length, thisWeek: list.filter((x) => x.watch && x.watch.checkedAt > now - 7 * 86_400_000).length,
+        fresh: list.flatMap((x) => (x.watch?.found || []).filter((i) => i.at > now - 14 * 86_400_000).map((i) => ({ ...i, company: x.name, domain: x.domain, owner: ownerOf(x.note) }))).sort((a, b) => b.at - a.at).slice(0, 40),
+        usd: list.length * WATCH_USD * (52 / 12),
+      };
+    })(),
   };
 }
 export type Overview = ReturnType<typeof overview>;
@@ -272,6 +289,20 @@ export async function POST(req: Request) {
         if (!c) return bad('No such company.', 404);
         stopFor(c, `closed for good by ${by}`);
         return NextResponse.json({ ok: true, detail: `Thuso never writes to ${c.name} again.` });
+      }
+      // What came of a call to a company that did not answer our email.
+      case 'callOutcome': {
+        const c = pick();
+        if (!c) return bad('No such company.', 404);
+        const outcome = CALL_OUTCOMES.find((o) => o.id === b.outcome)?.id;
+        if (!outcome) return bad('Say what came of the call.');
+        await noteCall(c, outcome, by, str(b.note, 400));
+        const said: Record<typeof outcome, string> = {
+          interested: `Noted. Thuso is writing to ${c.name} with what was offered${settings().checkReplies ? ' (it waits for your OK first)' : ''}.`,
+          later: `${c.name} is back on the list in a month.`, no_answer: c.call?.done ? `${c.name} is off the list: no answer to three calls.` : `${c.name} is back on the list in two working days.`,
+          not_interested: `Noted. Thuso never writes to ${c.name} again.`, wrong_number: `Noted: ${c.name}'s number is wrong, so it is off the list.`,
+        };
+        return NextResponse.json({ ok: true, detail: said[outcome] });
       }
       default: return bad('Unknown action.');
     }

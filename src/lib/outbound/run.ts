@@ -8,6 +8,8 @@ import { postList } from './discord';
 import { bounced, draftNext, handleReply, keepWarm, pumpSend } from './outreach';
 import { discover, idealCandidates, research } from './research';
 import { writable, type Candidate, type Company, type RunState } from './types';
+import { postCalls } from './calls';
+import { postWatch, watchStep } from './watch';
 import { blockedReason, companies, countCompany, domainOf, isWeekday, log, missingForResearch, pool, room, runState, sastDay, sastHour, saveCompany, savePool, saveRun, settings, spend } from './store';
 
 /* The day.
@@ -265,7 +267,7 @@ export async function readMailbox(tenantId = currentTenantId(), now = Date.now()
 
 /* ── The pump ─────────────────────────────────────────────────────────────── */
 
-const last = new Map<string, { research: number; draft: number; send: number; mail: number; warm: number }>();
+const last = new Map<string, { research: number; draft: number; send: number; mail: number; warm: number; calls?: number; watch?: number }>();
 
 /** Called every few seconds by the always-on pump; does nothing until someone switched something on. */
 export async function pumpOutbound(tenantId = currentTenantId(), now = Date.now()): Promise<void> {
@@ -279,4 +281,8 @@ export async function pumpOutbound(tenantId = currentTenantId(), now = Date.now(
   // Someone asked may answer long after sending was switched off.
   if (now - t.mail >= 60_000) { t.mail = now; await readMailbox(tenantId, now).catch(() => 0); }
   if (s.sendingOn && now - t.warm >= 3_600_000) { t.warm = now; await keepWarm(tenantId, now).catch(() => 0); }
+  // No answer to the one email: the companies to call, in the B2B channel each weekday morning.
+  if (now - (t.calls || 0) >= 300_000) { t.calls = now; await postCalls(tenantId, now).catch(() => 0); }
+  // The team's own companies: one weekly look at a time, after the day's research; what was new, once a day.
+  if (s.watchOn && now - (t.watch || 0) >= 15_000) { t.watch = now; void watchStep(tenantId, now).then(() => postWatch(tenantId, now)).catch(() => 0); }
 }

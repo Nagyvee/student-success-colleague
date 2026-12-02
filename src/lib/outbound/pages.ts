@@ -155,6 +155,23 @@ export function linksOf(html: string, base: string): { url: string; words: strin
   return [...out].map(([url, words]) => ({ url, words }));
 }
 
+// A link to the company's B-BBEE certificate (often a PDF), by its words or its address.
+const CERT = /b-?bb?ee|bbbee|\bbee\b.{0,30}(cert|level|score|verif)|(cert|verification).{0,30}\bb?bee\b/i;
+
+/** The address of its B-BBEE certificate on its own site, or ''. A PDF counts here (the AI opens it). */
+export function certLinkOf(html: string, base: string): string {
+  const home = domainOf(base);
+  for (const l of parse(html).links) {
+    try {
+      const u = new URL(l.href, base);
+      u.hash = '';
+      if (!/^https?:$/.test(u.protocol) || !within(u.toString(), home) || !mayRead(u.toString())) continue;
+      if (CERT.test(l.words) || CERT.test(decodeURIComponent(u.pathname))) return u.toString();
+    } catch { /* not a link */ }
+  }
+  return '';
+}
+
 /** May this path be read, by the site's robots.txt (the longest rule wins)? */
 export function allowedBy(robots: string, path: string): boolean {
   let mine = false, inAgents = false;
@@ -184,8 +201,9 @@ const WANTED = [
 const robotsOf = async (url: string) => (await web.get(new URL('/robots.txt', url).toString()).catch(() => null))?.html.slice(0, 50_000) || '';
 const pathOf = (url: string) => { const u = new URL(url); return u.pathname + u.search; };
 
-/** The pages of a company's site worth reading, as text (address → words). Empty when it cannot be read. */
-export async function readSite(website: string, max = 6): Promise<Map<string, string>> {
+/** The pages of a company's site worth reading, as text (address → words). Empty when it cannot be read.
+ *  `found.cert`: the link to its B-BBEE certificate, when a page it read has one. */
+export async function readSite(website: string, max = 6, found: { cert?: string } = {}): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   const tries = [website, website.replace(/^http:/, 'https:'), website.replace(/^https?:\/\/(www\.)?/, 'https://www.')].filter((x, i, l) => l.indexOf(x) === i);
   let home: Page | null = null;
@@ -195,6 +213,8 @@ export async function readSite(website: string, max = 6): Promise<Map<string, st
   const may = async (url: string) => { const o = new URL(url).origin; if (!rules.has(o)) rules.set(o, robotsOf(url)); return allowedBy(await rules.get(o)!, pathOf(url)); };
   if (!(await may(home.url))) return out;
   out.set(home.url, toText(home.html).slice(0, 6000));
+  const cert = async (html: string, url: string) => { if (found.cert) return; const c = certLinkOf(html, url); if (c && (await may(c))) found.cert = c; };
+  await cert(home.html, home.url);
   const links = linksOf(home.html, home.url).filter((l) => l.url !== home!.url);
   const pick: string[] = [];
   for (const re of WANTED) {
@@ -205,7 +225,7 @@ export async function readSite(website: string, max = 6): Promise<Map<string, st
   // Three at a time: a visitor, not a crowd.
   for (let i = 0; i < pick.length; i += 3) {
     const got = await Promise.all(pick.slice(i, i + 3).map((u) => web.get(u).catch(() => null)));
-    for (const p of got) if (p && within(p.url, domainOf(home.url)) && !out.has(p.url)) { const t = toText(p.html); if (t.length > 80) out.set(p.url, t.slice(0, 5000)); }
+    for (const p of got) if (p && within(p.url, domainOf(home.url)) && !out.has(p.url)) { const t = toText(p.html); if (t.length > 80) out.set(p.url, t.slice(0, 5000)); await cert(p.html, p.url); }
   }
   // A site that builds its pages with scripts says nothing here.
   return [...out.values()].reduce((n, t) => n + t.length, 0) < 800 ? new Map() : out;

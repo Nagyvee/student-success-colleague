@@ -1,0 +1,115 @@
+import { currentTenantId } from '@/lib/auth/tenantContext';
+import { getAcademyContext } from '@/lib/auth/accounts';
+import { postNote } from './discord';
+import { handleReply, stopFor } from './outreach';
+import { companies, isWeekday, log, runState, sastDay, sastHour, saveCompany, saveRun, settings } from './store';
+import { peopleOf, type CallOutcome, type Company, type OutboundSettings } from './types';
+
+/* No answer to the one email: a person calls.
+ *
+ * We may write to a company once before it answers, so a silence is not
+ * followed by another email. After a few working days (Settings: 3), the
+ * company is on the B2B page's "Call them" list, and in the B2B channel each
+ * weekday morning: its number (from its own pages, so nobody looks it up),
+ * who we wrote to and when, the sign that made us write, and what to say. The
+ * person who calls says what came of it: interested (Thuso emails what was
+ * offered, and the conversation carries on), call again in a month, no answer
+ * (again in two working days, three times at most), not interested (never
+ * again), or a wrong number. */
+
+const DAY = 86_400_000;
+
+/** Working days (Monday to Friday, South Africa) after `from`'s day, up to and including `now`'s. */
+export function workingDaysSince(from: number, now = Date.now()): number {
+  let n = 0;
+  for (let t = from + DAY; sastDay(t) <= sastDay(now); t += DAY) if (isWeekday(t)) n++;
+  return n;
+}
+
+/** The moment `days` working days from now have passed (the start of that working day, 07:00). */
+export function afterWorkingDays(days: number, now = Date.now()): number {
+  let t = now;
+  for (let left = days; left > 0;) { t += DAY; if (isWeekday(t)) left--; }
+  return Date.parse(`${sastDay(t)}T05:00:00Z`);
+}
+
+/** Is it someone to call now? Asked once, no answer, a number to call, and the days have passed. */
+export function callDue(c: Company, s: Pick<OutboundSettings, 'callAfterDays'>, now = Date.now()): boolean {
+  if (!s.callAfterDays || c.stage !== 'contacted' || c.consent !== 'asked' || !c.contactedAt) return false;
+  if (!c.contact.phone || c.thread.some((m) => m.who === 'them') || c.call?.done) return false;
+  if (c.call?.due) return c.call.due <= now;
+  return workingDaysSince(c.contactedAt, now) >= s.callAfterDays;
+}
+
+/** Everyone to call now, the longest waiting first. */
+export function dueCalls(tenantId = currentTenantId(), now = Date.now()): Company[] {
+  const s = settings(tenantId);
+  return companies(tenantId).filter((c) => callDue(c, s, now)).sort((a, b) => (a.call?.due || a.contactedAt || 0) - (b.call?.due || b.contactedAt || 0));
+}
+
+/** "Wednesday 25 November", as it is said. */
+const day = (t: number) => new Intl.DateTimeFormat('en-ZA', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Africa/Johannesburg' }).formatToParts(new Date(t)).filter((p) => p.type !== 'literal').map((p) => p.value).join(' ');
+
+/** What the caller needs, in a few lines: who, what we wrote and when, why them, and how to start. */
+export function callBrief(c: Company, tenantId = currentTenantId()): { opener: string; lines: string[] } {
+  const s = settings(tenantId);
+  const first = c.thread.find((m) => m.kind === 'first' && m.status === 'sent');
+  const offer = s.magnets.find((m) => m.id === c.magnetId) || s.magnets.find((m) => m.on && m.when === 'open');
+  const who = c.contact.name ? `${c.contact.name}${c.contact.role ? ` (${c.contact.role})` : ''}` : 'whoever looks after training or HR';
+  const sign = c.facts.find((f) => f.sign) || c.facts[0];
+  const academy = getAcademyContext(tenantId).academyName;
+  const firstName = c.contact.name.split(/\s+/)[0] || '';
+  return {
+    opener: `Hi${firstName ? ` ${firstName}` : ''}, it's [your name] from ${academy}. I emailed you on ${day(c.contactedAt || Date.now())}${offer ? ` about ${offer.name.replace(/^the /i, 'our ')}: may I send it to you?` : ': is now a good time for two minutes?'}`,
+    lines: [
+      `Ask for: ${who}`,
+      `Emailed ${day(c.contactedAt || Date.now())} to ${c.contact.email || 'them'}${first ? `: "${first.subject}"` : ''}`,
+      ...(sign ? [`Why them: ${sign.text}`] : []),
+      [c.what, [c.city, peopleOf(c.size)].filter(Boolean).join(' · ')].filter(Boolean).join(' '),
+      ...(c.call?.last ? [`Last call: ${c.call.last.outcome.replace('_', ' ')} (${c.call.last.by}, ${day(c.call.last.at)})${c.call.last.note ? `: ${c.call.last.note}` : ''}`] : []),
+    ].filter(Boolean),
+  };
+}
+
+/** What came of a call. Interested: Thuso emails what was offered, and the conversation carries on by email. */
+export async function noteCall(c: Company, outcome: CallOutcome, by: string, note = '', tenantId = currentTenantId(), now = Date.now()): Promise<Company> {
+  const call = { ...(c.call || { tries: 0 }) };
+  const clean = note.replace(/\s+/g, ' ').trim().slice(0, 400);
+  call.last = { at: now, by: by.slice(0, 80), outcome, note: clean };
+  call.tries = (call.tries || 0) + 1;
+  delete call.due;
+  if (outcome === 'no_answer') {
+    if (call.tries >= 3) call.done = 'no answer to three calls';
+    else call.due = afterWorkingDays(2, now);
+  } else if (outcome === 'later') {
+    call.due = now + 30 * DAY;
+    call.tries = Math.max(0, call.tries - 1);
+  } else {
+    call.done = outcome === 'interested' ? 'interested' : outcome === 'not_interested' ? 'not interested' : 'wrong number';
+  }
+  c.call = call;
+  if (outcome === 'wrong_number') c.contact = { ...c.contact, phone: '' };
+  saveCompany(c, tenantId);
+  log('system', 'lms', `B2B: ${by} called ${c.name}: ${outcome.replace('_', ' ')}${clean ? ` (${clean})` : ''}.`);
+  if (outcome === 'not_interested') stopFor(c, `said no on a call with ${by}`);
+  // Yes on the phone: the conversation carries on by email, from what they said.
+  if (outcome === 'interested') await handleReply(c, { text: `[A phone call with ${by}] They are interested: please send what we offered.${clean ? ` ${clean}` : ''}`, subject: 'Our phone call', from: `phone call (${by})`, at: now }, tenantId);
+  return c;
+}
+
+/** Each weekday morning, the companies to call in the B2B channel (once a day). */
+export async function postCalls(tenantId = currentTenantId(), now = Date.now()): Promise<number> {
+  const s = settings(tenantId);
+  const run = runState(tenantId);
+  if (!s.callAfterDays || !isWeekday(now) || sastHour(now) < Math.max(8, s.hour) || run.callPostedDay === sastDay(now)) return 0;
+  const due = dueCalls(tenantId, now);
+  run.callPostedDay = sastDay(now);
+  saveRun(tenantId);
+  if (!due.length) return 0;
+  const lines = due.slice(0, 15).map((c) => {
+    const b = callBrief(c, tenantId);
+    return `• **${c.name}** · ${c.contact.phone} · ${b.lines[0].replace(/^Ask for: /, '')}\n  ${b.lines.slice(1, 3).join(' · ')}`;
+  });
+  await postNote(`📞 **${due.length} compan${due.length === 1 ? 'y' : 'ies'} to call today**: no answer to our email after ${s.callAfterDays} working days.${s.callsWith ? ` For ${s.callsWith}.` : ''} Say what came of each call on the B2B page.\n${lines.join('\n')}${due.length > 15 ? `\n…and ${due.length - 15} more on the page.` : ''}`, tenantId);
+  return due.length;
+}
