@@ -122,3 +122,10 @@
   .ob-col { flex-basis:84vw; width:84vw; }
   .ob-stage { max-width:none; }
 }
+
+/* What the last "Find 5 now" did */
+.ob-find { display:flex; flex-direction:column; gap:4px; margin-top:10px; padding:10px 12px; border-radius:12px; font-size:13px; line-height:1.5; border:1px solid var(--line); background:var(--surface-sunken); color:var(--ink-2); }
+.ob-find b { color:var(--ink); }
+.ob-find.is-running { border-color:var(--wash-2); background:var(--wash); }
+.ob-find.is-good { border-color:var(--good-line); background:var(--good-wash); }
+.ob-find.is-none { border-color:var(--warn-line); background:var(--warn-wash); }

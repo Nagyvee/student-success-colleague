@@ -123,6 +123,7 @@ function Today({ data, act, open, go }: { data: Overview; act: Act; open: (id: s
           <div>
             <h2><Icon name="building" size={16} /> Companies to choose from ({listed.length})</h2>
             <p className="pg-sub">Yes writes the first email for you to check. No teaches Thuso what to leave out. {data.research.researched ? `Looked at ${data.research.researched} today, ${data.research.kept} scored ${min} or more.` : ''} {data.research.blocked && !data.research.doing ? data.research.blocked : ''}{data.research.lastFind && !data.research.doing && !data.research.extra ? <span className="ob-dim" style={{ display: 'block', marginTop: 4 }}>Last search: {data.research.lastFind}.</span> : null}</p>
+            {data.research.find && <FindSummary t={data.research.find} running={data.research.extra > 0} min={min} addressOnly={Boolean(data.settings.addressOnly)} rest={rest.length} />}
           </div>
           {data.canManage && (
             <button type="button" className="btn ghost sm" disabled={Boolean(busy) || data.research.extra > 0} onClick={() => void run('find', { action: 'findNow', n: 5 })}>
@@ -159,6 +160,32 @@ function Today({ data, act, open, go }: { data: Overview; act: Act; open: (id: s
           <div className="pg-card-h"><div><h2><Icon name="at" size={16} /> Approved, but no email address ({noAddress.length})</h2><p className="pg-sub">No address was published on their website. Add one, and Thuso writes the first email.</p></div></div>
           <div className="ob-rows">{noAddress.map((c) => <button key={c.id} type="button" className="ob-row" onClick={() => open(c.id)}><b>{c.name}</b><span>{c.website.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')}</span><span className="ob-dim">{c.contact.phone}</span><Icon name="chevronRight" size={15} /></button>)}</div>
         </section>
+      )}
+    </div>
+  );
+}
+
+/** What the last "Find 5 now" did: how many it looked at, how many were good enough, why the rest were not, and why it stopped. */
+function FindSummary({ t, running, min, addressOnly, rest }: { t: NonNullable<Overview['research']['find']>; running: boolean; min: number; addressOnly: boolean; rest: number }) {
+  // A search from days ago says nothing about now.
+  if (!running && t.endedAt && Date.now() - t.endedAt > 3 * 86_400_000) return null;
+  const left = Object.entries(t.left).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`);
+  const why = [
+    t.low > 0 && `${t.low} scored below ${min}${t.noSign ? ` (${t.noSign === t.low ? 'all' : t.noSign} without a sign Thuso could check on a page)` : ''}`,
+    t.noAddress > 0 && `${t.noAddress} good, but no email address on their own pages`,
+    left.length > 0 && `left out: ${left.join(', ')}`,
+  ].filter(Boolean) as string[];
+  return (
+    <div className={`ob-find${running ? ' is-running' : t.good ? ' is-good' : ' is-none'}`} role="status">
+      <b>{running ? `Looking: ${t.looked} looked at so far, ${t.good} of ${t.asked} good enough` : `Last Find: looked at ${t.looked} compan${t.looked === 1 ? 'y' : 'ies'}, ${t.good} good enough`}</b>
+      {why.length > 0 && <span>{why.join('; ')}.</span>}
+      {!running && t.ended && <span>It stopped because {t.ended}.</span>}
+      {!running && t.good < t.asked && (t.low > 0 || t.noAddress > 0) && (
+        <span className="ob-dim">
+          {rest > 0 ? `They are under "Show ${rest} more it looked at" below: you can still say Yes to any of them. ` : ''}
+          {t.low > 0 ? `To list more, lower "Lowest score to show" in Settings. ` : ''}
+          {t.noAddress > 0 && addressOnly ? 'Or untick "Only show companies whose website gives an email address" in Settings, and add the address when you approve one.' : ''}
+        </span>
       )}
     </div>
   );

@@ -44,7 +44,7 @@ function overview(manager: boolean) {
     canManage: manager, aiReady: aiReady(), today: sastDay(),
     settings: manager ? publicSettings() : { ...publicSettings(), smtpPass: '', discordWebhook: '', smtpUser: '' },
     missingForResearch: missingForResearch(s), missingForSending: missingForSending(s),
-    research: { on: s.researchOn, blocked: researchBlocked(), doing: run.doing, lastFind: run.lastFind || '', researched: run.day === sastDay() ? run.researched : 0, kept: run.day === sastDay() ? run.kept : 0, extra: run.extra, lastError: run.lastError, lastErrorAt: run.lastErrorAt },
+    research: { on: s.researchOn, blocked: researchBlocked(), doing: run.doing, lastFind: run.lastFind || '', find: run.find || null, researched: run.day === sastDay() ? run.researched : 0, kept: run.day === sastDay() ? run.kept : 0, extra: run.extra, lastError: run.lastError, lastErrorAt: run.lastErrorAt },
     sending: { on: s.sendingOn, blocked: sendingBlocked(), sentToday: run.sentDay === sastDay() ? run.sentToday : 0, perDay: s.sendPerDay, pausedUntil: run.pausedUntil && run.pausedUntil > Date.now() ? run.pausedUntil : 0, mailError: run.mail.lastError, hours: officeHours(), live: liveAllowed(getTenantIntegrations(currentTenantId()).liveOutreachEnabled) },
     spend: { usd: sp.usd, budget: s.budgetUsd, today: r.spentToday, searches: sp.searches, companies: sp.companies, month: sp.month, each: usdEach(sp), kinds: sp.kinds || {} },
     counts: Object.fromEntries(PIPELINE.map((p) => [p.id, all.filter((c) => c.stage === p.id).length])) as Record<Stage, number>,

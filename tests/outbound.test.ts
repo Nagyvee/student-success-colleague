@@ -243,6 +243,13 @@ test('Find 5 now finds that many good ones, looks at three times as many at most
   assert.deepEqual(steps, ['found 12', 'kept Co0x', 'not good enough: Co1x', 'not good enough: Co2x', 'kept Co3x']);
   assert.deepEqual(m.st.companies().filter((c) => c.listedOn).map((c) => c.name).sort(), ['Co0x', 'Co3x']);
   assert.equal(m.st.runState().kept, 2);
+  // It says what it did: how many it looked at, how many were good enough, why the rest were not, and why it stopped.
+  const f1 = m.st.runState().find!;
+  assert.deepEqual([f1.asked, f1.looked, f1.good, f1.low, f1.noSign, f1.noAddress, f1.ended], [2, 4, 2, 2, 0, 0, 'it found all 2']);
+  // Neither its site nor the page where the sign was seen (n.example) could be read here: the AI opens both, so the sign can be checked.
+  const researchAsk = asked.find((r) => String(r.messages[0].content).includes('The company: Co1x '))!;
+  assert.match(String(researchAsk.messages[0].content), /Open its website first \(two pages at most\), and the page where it was named \(https:\/\/n\.example\/a\)/);
+  assert.ok(researchAsk.tools!.some((t) => t.type === 'web_fetch_20250910' && t.max_uses === 3));
   // Nobody good: it stops when nobody is left, or at six times as many.
   for (const k of Object.keys(score)) score[k] = 3;
   m.run.findNow(2, 'default', NOW);
@@ -251,6 +258,10 @@ test('Find 5 now finds that many good ones, looks at three times as many at most
   assert.equal(m.st.companies().length, 12, 'each one once');
   assert.ok(n < 13);
   assert.equal(m.st.runState().extra, 0);
+  const f2 = m.st.runState().find!;
+  assert.equal(f2.good, 0);
+  assert.ok(f2.looked > 0 && f2.low === f2.looked, JSON.stringify(f2));
+  assert.ok(f2.ended, 'and why it stopped');
   // A click costs no more than it said, one step over at most.
   for (const k of Object.keys(score)) score[k] = 3;
   m.st.savePool([]);
@@ -263,6 +274,7 @@ test('Find 5 now finds that many good ones, looks at three times as many at most
   let last = '';
   for (let i = 0; i < 20; i++) { const x = await m.run.researchStep('default', NOW + 1_200_000 + i * 20_000); if (!x) break; last = x; }
   assert.equal(last, 'the limit for this search');
+  assert.equal(m.st.runState().find!.ended, 'it reached the $0.20 limit for one search');
   assert.ok(m.st.spend().usd - from < 0.2 + 0.16, String(m.st.spend().usd - from));
   assert.ok(m.st.spend().kinds!.find!.calls >= 1 && m.st.spend().kinds!.read!.calls >= 1);
   // Nobody new: three different searches, then it stops, and says why.
@@ -274,6 +286,9 @@ test('Find 5 now finds that many good ones, looks at three times as many at most
   assert.equal(asked.length - before, 3);
   assert.equal(m.st.runState().extra, 0);
   assert.match(m.st.runState().lastFind!, /^Nobody new in three different searches\. .*no companies came up/);
+  assert.equal(m.st.runState().find!.ended, 'three different searches found nobody new');
+  assert.equal(m.run.shortWhy('it sells training or staff itself'), 'sells training or staffing');
+  assert.equal(m.run.shortWhy('part of Hollard Group, which is marked "learn from it only"'), 'already known or on a list');
 }));
 
 test('a page is read as words, in one pass, and only from the public web', () => T(async () => {
@@ -339,6 +354,12 @@ test('a site is read here and sent once; only one that looks good is searched fo
   ai = () => ({ content: [json({ ...one, score: 3 })] });
   await m.re.research({ ...CAND, url: 'https://list.example/learnerships' });
   assert.match(String(asked[0].messages[0].content), /=== https:\/\/list\.example\/learnerships\n[\s\S]*10 data learnerships, closing 30 November 2026/);
+  assert.equal(asked[0].tools, undefined, 'read here: nothing paid for');
+  // A page that named it but cannot be read here (a job board that turns readers away): the AI opens that one page.
+  asked.length = 0;
+  await m.re.research({ ...CAND, url: 'https://jobs.example/good-co-juniors' });
+  assert.match(String(asked[0].messages[0].content), /Also open this page, where it was named, and use what it says about Good Co: https:\/\/jobs\.example\/good-co-juniors/);
+  assert.deepEqual(asked[0].tools!.map((t) => [t.type, t.max_uses]), [['web_fetch_20250910', 1]]);
   // A company that costs almost nothing shows as that.
   assert.ok(m.st.spend().usd < 0.02, String(m.st.spend().usd));
 }));

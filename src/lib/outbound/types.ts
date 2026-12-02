@@ -37,6 +37,24 @@ export function writable(c: { score: number; from: string; contact: { email: str
   return c.from === 'manual' || (c.score >= s.minScore && (!s.addressOnly || Boolean(c.contact.email)));
 }
 
+/** One "Find 5 now", counted as it goes. */
+export interface FindTally {
+  asked: number;
+  started: number;
+  looked: number;
+  good: number;
+  /** Scored below the minimum (and of those, how many had no sign on a page that could be read). */
+  low: number;
+  noSign: number;
+  /** Good enough, but no email address on their own pages (with "only companies with an address" on). */
+  noAddress: number;
+  /** Left out before scoring, by reason ("sells training", "too big"...). */
+  left: Record<string, number>;
+  /** Why it stopped, once it has. */
+  ended?: string;
+  endedAt?: number;
+}
+
 /** Is it one to choose from: on a day's list and good enough? */
 export const onList = (c: { listedOn: string; score: number; from: string; contact: { email: string } }, s: { minScore: number; addressOnly?: boolean }) => Boolean(c.listedOn) && writable(c, s);
 
@@ -185,6 +203,8 @@ export interface RunState {
   lastErrorAt: number;
   /** What the last search for names came to, in words (why nothing new was found, when it was not). */
   lastFind?: string;
+  /** The last "Find 5 now", counted: what it looked at, what was good enough, why the rest were not, and why it stopped. */
+  find?: FindTally;
   lastSendAt: number;
   /** The mailbox refused: nothing is sent before this. */
   pausedUntil?: number;

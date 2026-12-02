@@ -7,7 +7,7 @@ import { aiReady } from './ask';
 import { postList } from './discord';
 import { bounced, draftNext, handleReply, keepWarm, pumpSend } from './outreach';
 import { discover, idealCandidates, research } from './research';
-import { writable, type Candidate, type Company } from './types';
+import { writable, type Candidate, type Company, type RunState } from './types';
 import { blockedReason, companies, countCompany, domainOf, isWeekday, log, missingForResearch, pool, room, runState, sastDay, sastHour, saveCompany, savePool, saveRun, settings, spend } from './store';
 
 /* The day.
@@ -47,6 +47,22 @@ export function researchBlocked(tenantId = currentTenantId(), now = Date.now()):
   return '';
 }
 
+/** Why a company was left out before it was scored, in a few words (to count them). */
+export function shortWhy(why: string): string {
+  if (/sells training|staff itself/i.test(why)) return 'sells training or staffing';
+  if (/too big/i.test(why)) return 'too big';
+  if (/website is not theirs/i.test(why)) return 'website not theirs';
+  if (/could be checked/i.test(why)) return 'nothing on a page could be checked';
+  if (/never-contact|already here|ideal companies|learn from it only|part of/i.test(why)) return 'already known or on a list';
+  if (/no usable answer/i.test(why)) return 'no usable answer';
+  return 'not a fit';
+}
+
+/** "Find 5 now" stopped: why, once. */
+function endFind(run: RunState, why: string, now: number) {
+  if (run.find && !run.find.ended) { run.find.ended = why; run.find.endedAt = now; }
+}
+
 /** One step of research. Returns what it did ('' when there is nothing to do). */
 export async function researchStep(tenantId = currentTenantId(), now = Date.now()): Promise<string> {
   if (busy.has(tenantId)) return '';
@@ -59,6 +75,7 @@ export async function researchStep(tenantId = currentTenantId(), now = Date.now(
   if (stop) { if (ended) await finishDay(tenantId, now, /spent/.test(stop) ? 'budget reached' : ''); run.doing = ''; return ''; }
   // "Find 5 now" has its own limit, so a click never costs more than it said.
   if (run.extra > 0 && run.stopAt !== undefined && spend(tenantId, now).usd >= run.stopAt) {
+    endFind(run, `it reached the $${((run.find?.asked || 5) * ASKED_USD).toFixed(2)} limit for one search`, now);
     Object.assign(run, { extra: 0, looks: 0, stopAt: undefined, dry: 0, doing: '' }); saveRun(tenantId);
     return 'the limit for this search';
   }
@@ -74,6 +91,7 @@ export async function researchStep(tenantId = currentTenantId(), now = Date.now(
       if (run.dry >= 3 || left < DISCOVER_USD) {
         // Nobody new after a few different searches: enough for now (each one costs).
         if (run.dry >= 3) run.lastFind = `Nobody new in three different searches. ${run.lastFind || ''}`.trim();
+        if (extra) endFind(run, run.dry >= 3 ? 'three different searches found nobody new' : 'this month\'s budget is spent', now);
         if (extra) { run.extra = 0; run.looks = 0; } else { run.done = true; await finishDay(tenantId, now, run.dry >= 3 ? 'no more new names found' : 'budget reached'); }
         run.dry = 0; run.doing = ''; saveRun(tenantId);
         return 'nobody new';
@@ -97,6 +115,17 @@ export async function researchStep(tenantId = currentTenantId(), now = Date.now(
     if (extra) {
       run.looks = (run.looks ?? run.extra) - 1;
       if (good) run.extra--;
+      // Counted, so the search can say what it found and why the rest were not good enough.
+      const t = run.find;
+      if (t) {
+        t.looked++;
+        if (!out.company) t.left[shortWhy(out.why)] = (t.left[shortWhy(out.why)] || 0) + 1;
+        else if (good) t.good++;
+        else if (out.company.score < s.minScore) { t.low++; if (!out.company.facts.some((f) => f.sign)) t.noSign++; }
+        else t.noAddress++;
+      }
+      if (run.extra <= 0) endFind(run, `it found all ${t?.asked || 'it was asked for'}`, now);
+      else if (run.looks <= 0) endFind(run, `it looked at ${t?.looked || 'the most'} companies, the most for one search`, now);
       if (run.looks <= 0 || run.extra <= 0) { run.extra = 0; run.looks = 0; }
     }
     if (out.company) {
@@ -116,7 +145,7 @@ export async function researchStep(tenantId = currentTenantId(), now = Date.now(
     run.lastErrorAt = now;
     // An error is never a loop: three in a row end the day (and any extra ones).
     run.dry++;
-    if (run.dry >= 3) { run.done = true; run.extra = 0; run.looks = 0; run.dry = 0; }
+    if (run.dry >= 3) { if (run.extra > 0) endFind(run, `it stopped on an error: ${run.lastError}`, now); run.done = true; run.extra = 0; run.looks = 0; run.dry = 0; }
     saveRun(tenantId);
     log('system', 'error', `B2B research stopped on an error: ${run.lastError}`);
     return '';
@@ -157,6 +186,7 @@ export function findNow(n: number, tenantId = currentTenantId(), now = Date.now(
   const most = run.extra * ASKED_USD;
   run.stopAt = spend(tenantId, now).usd + most;
   run.dry = 0;
+  run.find = { asked: run.extra, started: now, looked: 0, good: 0, low: 0, noSign: 0, noAddress: 0, left: {} };
   saveRun(tenantId);
   return { ok: true, detail: `Looking for ${run.extra} good ones now, in up to ${run.looks} companies, for about $${most.toFixed(2)} at most. They appear here one by one.` };
 }

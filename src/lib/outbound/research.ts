@@ -273,11 +273,16 @@ export async function research(cand: Candidate, tenantId = currentTenantId()): P
   // Its site, read here and sent once; where it was named, when that is another page.
   const site = await readSite(cand.website);
   if (site.size && ![...site].some(([url, text]) => isNamed(`${url} ${text}`, cand.name)) && cand.from !== 'ideal') return { company: null, why: 'that website is not theirs' };
-  if (site.size && cand.url && domainOf(cand.url) !== cand.domain) { const t = around(await readPage(cand.url, 60_000), tellWords(cand.name)[0] || cand.name); if (t) site.set(cand.url, t); }
+  // Where its sign was seen (a job board, a news page): read here, or else opened by the AI. Without it the sign
+  // cannot be checked, and a company without a checked sign never scores above 5.
+  const signPage = cand.url && domainOf(cand.url) !== cand.domain ? cand.url : '';
+  let signRead = false;
+  if (site.size && signPage) { const t = around(await readPage(signPage, 60_000), tellWords(cand.name)[0] || cand.name); if (t) { site.set(signPage, t); signRead = true; } }
+  const openSign = signPage && !signRead ? `\n\nAlso open this page, where it was named, and use what it says about ${cand.name}: ${signPage}` : '';
   let a: Answer;
   let j: Record<string, unknown> | null;
   if (site.size) {
-    a = await ask({ system, prompt: `${about}\n\nPages read today:\n${[...site].map(([url, text]) => `=== ${url}\n${text}`).join('\n\n')}\n\n${answerIn(open)}`, kind: 'read', maxTokens: 3000 });
+    a = await ask({ system, prompt: `${about}\n\nPages read today:\n${[...site].map(([url, text]) => `=== ${url}\n${text}`).join('\n\n')}${openSign}\n\n${answerIn(open)}`, kind: 'read', maxTokens: 3000, ...(openSign ? { fetches: 1, pageTokens: 3000 } : {}) });
     for (const [url, text] of site) { a.pages.set(url, text); a.urls.add(url); }
     j = jsonOf<Record<string, unknown>>(a);
     if (j && j.sellsTraining !== true && Number(j.score) >= PROMISING) {
@@ -289,7 +294,7 @@ export async function research(cand: Candidate, tenantId = currentTenantId()): P
     }
   } else {
     // A site that cannot be read from here: the AI opens it, two pages at most.
-    a = await ask({ system, prompt: `${about}\n\nOpen its website first (two pages at most), then search once for what it did in about the last year and its size.\n\n${answerIn(open)}`, kind: 'read', searches: 1, fetches: 2, maxTokens: 4000 });
+    a = await ask({ system, prompt: `${about}\n\nOpen its website first (two pages at most)${signPage ? `, and the page where it was named (${signPage})` : ''}, then search once for what it did in about the last year and its size.\n\n${answerIn(open)}`, kind: 'read', searches: 1, fetches: signPage ? 3 : 2, maxTokens: 4000 });
     j = jsonOf<Record<string, unknown>>(a);
   }
   if (!j) return { company: null, why: 'the AI gave no usable answer' };
