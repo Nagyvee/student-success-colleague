@@ -7,13 +7,14 @@ import { liveAllowed } from '@/lib/email/pause';
 import { safeReason } from '@/lib/engine/problems';
 import { aiReady } from '@/lib/outbound/ask';
 import { postTest } from '@/lib/outbound/discord';
+import { botTest, connectBot, endpointUrl, inviteUrl, waiting } from '@/lib/outbound/ask-discord';
 import { approve, compose, draftFirst, draftProblems, mailer, mayNotWrite, notFit, officeHours, reject, sendMessage, sendingBlocked, stopFor } from '@/lib/outbound/outreach';
 import { addIdeals, isRejectReason, learnIdeals } from '@/lib/outbound/research';
 import { findNow, researchBlocked } from '@/lib/outbound/run';
 import { CALL_OUTCOMES, PIPELINE, REJECT_REASONS, STAGE_LABEL, ownerOf, type Company, type Stage } from '@/lib/outbound/types';
 import { callBrief, dueCalls, noteCall } from '@/lib/outbound/calls';
 import { WATCH_USD, watched } from '@/lib/outbound/watch';
-import { blankCompany, blockedReason, companies, domainOf, getCompany, httpLink, ideals, log, missingForResearch, missingForSending, publicSettings, room, runState, sastDay, saveCompany, saveIdeals, saveSettings, setStage, settings, spend, usdEach } from '@/lib/outbound/store';
+import { askReady, blankCompany, blockedReason, companies, domainOf, getCompany, httpLink, ideals, log, missingForResearch, missingForSending, publicSettings, room, runState, sastDay, saveCompany, saveIdeals, saveSettings, setStage, settings, spend, usdEach } from '@/lib/outbound/store';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -59,6 +60,8 @@ function overview(manager: boolean) {
     // No answer to our email: who to call, with what to say.
     calls: dueCalls().slice(0, 60).map((c) => ({ ...row(c), brief: callBrief(c) })),
     callAfterDays: s.callAfterDays,
+    // The day's first emails, asked about in Discord with lists to tick.
+    ask: { ready: askReady(s), hour: s.askHour, waiting: waiting().length, invite: s.bot?.appId ? inviteUrl(s.bot) : '', endpoint: endpointUrl(), problem: s.discordBot ? s.bot?.problem || (s.bot ? '' : 'Save again to connect the bot.') : '' },
     // The weekly look at the team's own companies.
     watch: (() => {
       const now = Date.now();
@@ -118,10 +121,18 @@ export async function POST(req: Request) {
 
     switch (action) {
       case 'saveSettings': {
+        const was = settings();
+        const before = { bot: was.discordBot, hook: was.discordWebhook, who: was.askWho, ok: !was.bot?.problem && Boolean(was.bot) };
         const next = saveSettings((b.settings || {}) as Record<string, unknown>);
+        // The Discord bot: what it is, where it posts, who may tick, and Discord told where to send the ticks.
+        let bot = '';
+        if (next.discordBot && (next.discordBot !== before.bot || next.discordWebhook !== before.hook || next.askWho !== before.who || !before.ok)) {
+          const r = await connectBot().catch(() => null);
+          bot = !r ? ' The Discord bot could not be checked: save again in a minute.' : r.problem ? ` Discord bot: ${r.problem}` : ` Discord bot connected: each weekday at ${String(next.askHour).padStart(2, '0')}:00 it asks in the B2B channel which first emails may go.`;
+        } else if (!next.discordBot && before.bot) await connectBot();
         if (next.researchOn) { const m = missingForResearch(next); if (m.length) { saveSettings({ researchOn: false }); return bad(`Daily research stays off: tell Thuso ${m.join(' and ')} first.`); } }
         if (next.sendingOn) { const m = missingForSending(next); if (m.length) { saveSettings({ sendingOn: false }); return bad(`Saved, but sending stays off. Still missing: ${m.join(', ')}.`); } }
-        return NextResponse.json({ ok: true, detail: 'Saved.' });
+        return NextResponse.json({ ok: true, detail: `Saved.${bot}` });
       }
       case 'importIdeals': {
         const r = addIdeals(str(b.text, 400_000));
@@ -142,7 +153,13 @@ export async function POST(req: Request) {
         return NextResponse.json({ ok: true });
       }
       case 'findNow': { const r = findNow(Number(b.n) || 5); return r.ok ? NextResponse.json(r) : bad(r.detail); }
-      case 'testDiscord': return (await postTest()) ? NextResponse.json({ ok: true, detail: 'Posted. Check the B2B channel.' }) : bad('Discord did not take it. Save the right webhook address first (Server settings → Integrations → Webhooks).');
+      case 'testDiscord': {
+        const hook = await postTest();
+        const s = settings();
+        const bot = s.discordBot && s.bot?.channelId ? await botTest() : null;
+        if (!hook) return bad('Discord did not take it. Save the right webhook address first (Server settings → Integrations → Webhooks).');
+        return NextResponse.json({ ok: true, detail: bot === null ? 'Posted. Check the B2B channel.' : bot ? 'Posted twice (the webhook and the bot). Check the B2B channel.' : `The webhook posted, but the bot could not: ${s.bot?.problem || 'add it to the server with the invite link, then save again'}.` });
+      }
       case 'testMailbox': {
         const s = settings();
         if (!s.smtpHost || !s.smtpUser || !s.smtpPass) return bad('Save the mailbox first: server, address and password.');

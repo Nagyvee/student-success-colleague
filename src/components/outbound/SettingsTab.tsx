@@ -129,6 +129,25 @@ export default function SettingsTab({ data, act }: { data: Overview; act: Act })
 
       <Card icon="chat" title="The B2B Discord channel" sub="The morning's companies, and a card when one is ready for a call. Not the Admissions channel.">
         <div className="nu-form"><label className="field is-full"><span>Webhook address</span><input {...text('discordWebhook')} placeholder="https://discord.com/api/webhooks/…" autoComplete="off" /></label></div>
+        <h3 className="ob-sub-h">Tick them in Discord</h3>
+        <p className="nu-hint">With a bot, Thuso writes the first email for each good company and asks in this channel each weekday: two lines a company, a link to the research and the email (it opens without signing in), and a list to tick. A tick is the same as OK here.</p>
+        <div className="nu-form">
+          <label className="field is-full"><span>Bot token</span><input type="password" {...text('discordBot')} placeholder="From the Discord Developer Portal: your app → Bot → Reset Token" autoComplete="new-password" /></label>
+          <label className="field"><span>Ask at</span><select value={f.askHour} onChange={(e) => set('askHour', Number(e.target.value))}>{Array.from({ length: 11 }, (_, i) => i + 6).map((h) => <option key={h} value={h}>{String(h).padStart(2, '0')}:00</option>)}</select></label>
+          <label className="field"><span>Who may tick (their Discord username)</span><input {...text('askWho')} placeholder="Anyone in the channel" autoComplete="off" /></label>
+        </div>
+        {data.ask.ready
+          ? <p className="ob-ok"><Icon name="check" size={13} /> Connected. Each weekday at {String(data.ask.hour).padStart(2, '0')}:00 Thuso asks here about the first emails waiting ({data.ask.waiting} now).{data.settings.bot?.notFound?.length ? ` Not found: ${data.settings.bot.notFound.join(', ')}.` : ''}</p>
+          : data.ask.problem && <p className="ob-con"><Icon name="warn" size={12} /> {data.ask.problem}{data.ask.invite && !data.settings.bot?.inServer && <> <a href={data.ask.invite} target="_blank" rel="noreferrer">The invite link</a></>}</p>}
+        <details className="ob-how">
+          <summary>How to make the bot (five minutes, once)</summary>
+          <ol>
+            <li>Open <a href="https://discord.com/developers/applications" target="_blank" rel="noreferrer">the Discord Developer Portal</a>, press New Application, name it Thuso and create it. Its picture (App Icon) is the one people see beside its messages.</li>
+            <li>Open Bot on the left, press Reset Token, and copy the token. Paste it above and press Save.</li>
+            <li>Thuso then shows an invite link here: open it, choose your server and press Authorise. Press Save again.</li>
+            <li>That is all: Thuso finds the channel from the webhook above and tells Discord where to send the ticks ({data.ask.endpoint}).</li>
+          </ol>
+        </details>
         <div className="pg-actions"><button type="button" className="btn ghost sm" disabled={Boolean(busy) || dirty} onClick={() => void run('discord', { action: 'testDiscord' })}>{busy === 'discord' ? 'Posting…' : 'Send a test'}</button>{dirty && <span className="nu-hint">Save first.</span>}</div>
       </Card>
 

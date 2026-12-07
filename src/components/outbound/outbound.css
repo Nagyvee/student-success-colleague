@@ -159,3 +159,12 @@
 .ob-watch-g li { display:flex; flex-direction:column; gap:2px; font-size:13px; line-height:1.45; color:var(--ink-2); }
 .ob-watch-g li b { color:var(--ink); }
 .ob-watch-g li small { color:var(--muted); font-size:11.5px; }
+
+/* Ticking in Discord (Settings) */
+.ob-sub-h { font-size:14px; margin:18px 0 4px; }
+.ob-ok { display:flex; gap:6px; align-items:flex-start; font-size:12.5px; line-height:1.45; color:var(--good-ink); margin:8px 0 0; }
+.ob-ok svg { flex-shrink:0; margin-top:3px; }
+.ob-how { margin:10px 0 4px; font-size:13px; }
+.ob-how summary { cursor:pointer; font-weight:600; }
+.ob-how ol { margin:8px 0 0; padding-left:20px; line-height:1.55; color:var(--muted); }
+.ob-how li { margin:0 0 6px; }

@@ -10,7 +10,8 @@ import { discover, idealCandidates, research } from './research';
 import { writable, type Candidate, type Company, type RunState } from './types';
 import { postCalls } from './calls';
 import { postWatch, watchStep } from './watch';
-import { blockedReason, companies, countCompany, domainOf, isWeekday, log, missingForResearch, pool, room, runState, sastDay, sastHour, saveCompany, savePool, saveRun, settings, spend } from './store';
+import { postAsk } from './ask-discord';
+import { askReady, blockedReason, companies, countCompany, domainOf, isWeekday, log, missingForResearch, pool, room, runState, sastDay, sastHour, saveCompany, savePool, saveRun, settings, spend } from './store';
 
 /* The day.
  *
@@ -178,7 +179,8 @@ export async function finishDay(tenantId = currentTenantId(), now = Date.now(), 
   saveRun(tenantId);
   const sp = spend(tenantId, now);
   log('system', 'info', `B2B: looked at ${run.researched} companies today; ${best.length} on the list${note ? ` (${note})` : ''}.`);
-  if (best.length || note) await postList(best, { found: run.researched, spent: sp.usd, budget: s.budgetUsd, note }, tenantId);
+  // Asked about in Discord at the hour in Settings, with their emails written: not a list here as well.
+  if ((best.length || note) && !askReady(s)) await postList(best, { found: run.researched, spent: sp.usd, budget: s.budgetUsd, note }, tenantId);
   return best.length;
 }
 
@@ -272,7 +274,7 @@ export async function readMailbox(tenantId = currentTenantId(), now = Date.now()
 
 /* ── The pump ─────────────────────────────────────────────────────────────── */
 
-const last = new Map<string, { research: number; draft: number; send: number; mail: number; warm: number; calls?: number; watch?: number }>();
+const last = new Map<string, { research: number; draft: number; send: number; mail: number; warm: number; calls?: number; watch?: number; ask?: number }>();
 
 /** Called every few seconds by the always-on pump; does nothing until someone switched something on. */
 export async function pumpOutbound(tenantId = currentTenantId(), now = Date.now()): Promise<void> {
@@ -288,6 +290,8 @@ export async function pumpOutbound(tenantId = currentTenantId(), now = Date.now(
   if (s.sendingOn && now - t.warm >= 3_600_000) { t.warm = now; await keepWarm(tenantId, now).catch(() => 0); }
   // No answer to the one email: the companies to call, in the B2B channel each weekday morning.
   if (now - (t.calls || 0) >= 300_000) { t.calls = now; await postCalls(tenantId, now).catch(() => 0); }
+  // The day's first emails, asked about in the B2B channel with lists to tick (each weekday from the hour in Settings).
+  if (now - (t.ask || 0) >= 60_000) { t.ask = now; await postAsk(tenantId, now).catch(() => 0); }
   // The team's own companies: one weekly look at a time, after the day's research; what was new, once a day.
   if (s.watchOn && now - (t.watch || 0) >= 15_000) { t.watch = now; void watchStep(tenantId, now).then(() => postWatch(tenantId, now)).catch(() => 0); }
 }

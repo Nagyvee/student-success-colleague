@@ -189,6 +189,14 @@ export interface OutboundSettings {
   avoid: string;
   writer: 'haiku' | 'sonnet';
   discordWebhook: string;
+  /** The Discord bot's token: with it, Thuso asks in the B2B channel each weekday which first emails may go, with tick-boxes. */
+  discordBot: string;
+  /** The hour (South African time) the day's companies are asked about in Discord. */
+  askHour: number;
+  /** Who may tick them (Discord usernames or IDs, comma-separated); empty: anyone in the channel. They are tagged. */
+  askWho: string;
+  /** What Thuso learnt from the bot token and the webhook (set by Thuso, never typed). */
+  bot?: DiscordBot;
   sendingOn: boolean;
   checkFirst: boolean;
   checkReplies: boolean;
@@ -210,6 +218,24 @@ export interface OutboundSettings {
   watchOn: boolean;
   /** One-time changes already made to these settings (so one a person undid is not made again). */
   added?: string[];
+}
+
+/** The Discord bot, as Thuso found it: its app, the B2B channel (from the webhook), who may tick, and what is not right yet. */
+export interface DiscordBot {
+  appId: string;
+  publicKey: string;
+  name: string;
+  channelId: string;
+  guildId: string;
+  /** Discord user IDs of the people who may tick (from askWho), and the names that were not found. */
+  who: string[];
+  notFound: string[];
+  /** In the server, and Discord sends the ticks to Thuso. */
+  inServer: boolean;
+  endpoint: boolean;
+  /** Why it does not work yet, in words, or ''. */
+  problem: string;
+  checkedAt: number;
 }
 
 export interface Candidate { name: string; website: string; domain: string; why: string; url: string; from: 'research' | 'ideal'; /** The sign it was found for. */ sign?: string }
@@ -241,6 +267,10 @@ export interface RunState {
   watchPostedDay?: string;
   /** The day the companies to call were last posted to Discord. */
   callPostedDay?: string;
+  /** The day the first emails were last asked about in Discord, the last try, and what was ticked that day. */
+  askPostedDay?: string;
+  askTriedAt?: number;
+  askDone?: { day: string; lines: string[] };
   lastSendAt: number;
   /** The mailbox refused: nothing is sent before this. */
   pausedUntil?: number;

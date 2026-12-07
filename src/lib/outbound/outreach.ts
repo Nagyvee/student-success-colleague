@@ -9,9 +9,9 @@ import { safeReason } from '@/lib/engine/problems';
 import { noEmoji } from '@/lib/ai/llm';
 import { HAIKU, SONNET, ask, jsonOf } from './ask';
 import { postHandover, postNote } from './discord';
-import { generalAddress, type Company, type Magnet, type Message, type Qualified } from './types';
+import { generalAddress, onList, type Company, type Magnet, type Message, type Qualified } from './types';
 import { outOfDate } from './clock';
-import { blockedReason, companies, countedTo, isWeekday, log, missingForSending, nid, runState, saveCompany, saveRun, sastDay, sastHour, setStage, settings, told } from './store';
+import { askReady, blockedReason, companies, countedTo, isWeekday, log, missingForSending, nid, runState, saveCompany, saveRun, sastDay, sastHour, setStage, settings, told } from './store';
 
 /* The conversation.
  *
@@ -52,6 +52,28 @@ export function readStop(token: string): { tenantId: string; id: string } | null
   if (want.length !== got.length || !timingSafeEqual(want, got)) return null;
   const [tenantId, id] = Buffer.from(body, 'base64url').toString('utf8').split('|');
   return tenantId && id ? { tenantId, id } : null;
+}
+
+/* ── The research, to read without signing in ─────────────────────────────── */
+
+const VIEW_DAYS = 30;
+const signView = (body: string) => createHmac('sha256', derivedKey('b2b-view')).update(body).digest('base64url').slice(0, 24);
+
+/** A link to one company's research and first email that works without signing in, for 30 days (for the team's Discord). */
+export function viewUrl(c: Company, tenantId = currentTenantId(), now = Date.now()): string {
+  const body = Buffer.from(`${tenantId}|${c.id}|${Math.floor(now / 86_400_000) + VIEW_DAYS}`).toString('base64url');
+  return `${publicUrl(tenantId).replace(/\/$/, '')}/b2b/c/${body}.${signView(body)}`;
+}
+
+export function readView(token: string, now = Date.now()): { tenantId: string; id: string } | null {
+  const [body, sig] = String(token || '').split('.');
+  if (!body || !sig || body.length > 300) return null;
+  const want = Buffer.from(signView(body));
+  const got = Buffer.from(sig);
+  if (want.length !== got.length || !timingSafeEqual(want, got)) return null;
+  const [tenantId, id, until] = Buffer.from(body, 'base64url').toString('utf8').split('|');
+  if (!tenantId || !id || !(Number(until) >= Math.floor(now / 86_400_000))) return null;
+  return { tenantId, id };
 }
 
 /** They do not want to hear from us: never again, whatever else happens. */
@@ -314,6 +336,13 @@ const drafting = new Set<string>();
 /** The next approved company without a first email gets one. Called by the pump, one at a time. */
 export async function draftNext(tenantId = currentTenantId()): Promise<Company | null> {
   if (drafting.has(tenantId)) return null;
+  // Asked in Discord: the week's good ones get their first email written now, so a tick there is all it takes.
+  const s = settings(tenantId);
+  if (askReady(s)) {
+    const since = sastDay(Date.now() - 7 * DAY);
+    const listed = companies(tenantId).filter((c) => c.stage === 'found' && onList(c, s) && c.listedOn >= since && !mayNotWrite(c, 'first', tenantId)).sort((a, b) => b.score - a.score)[0];
+    if (listed) approve(listed, 'Thuso, to ask in Discord');
+  }
   const next = companies(tenantId).find((c) => c.stage === 'approved' && !c.thread.some((m) => m.kind === 'first' && m.status !== 'failed') && !mayNotWrite(c, 'first', tenantId));
   if (!next) return null;
   drafting.add(tenantId);

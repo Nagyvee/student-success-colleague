@@ -2,7 +2,7 @@ import { tenantDoc } from '@/lib/engine/tenantDoc';
 import { currentTenantId } from '@/lib/auth/tenantContext';
 import { log as storeLog } from '@/lib/engine/store';
 import { datesIn, withTime } from './clock';
-import type { AskKind, Candidate, Company, IdealCompany, Magnet, OutboundSettings, RunState, Spend, Stage } from './types';
+import type { AskKind, Candidate, Company, DiscordBot, IdealCompany, Magnet, OutboundSettings, RunState, Spend, Stage } from './types';
 
 /* Where B2B outbound keeps its things, per workspace: the companies (its own
  * CRM), our ideal companies, the settings, and what the research has cost. */
@@ -22,7 +22,7 @@ const MAGNETS = (): Magnet[] => [
 export const defaults = (): OutboundSettings => ({
   researchOn: false, perDay: 20, showPerDay: 10, minScore: 6, addressOnly: true, hour: 7, budgetUsd: 50,
   about: '', services: '', ideal: '', profile: '', searchIdeas: [], signals: '', rules: '', never: '', sectors: '', provinces: '', sizeMin: 20, sizeMax: 200, avoid: '',
-  writer: 'haiku', discordWebhook: '',
+  writer: 'haiku', discordWebhook: '', discordBot: '', askHour: 10, askWho: '',
   sendingOn: false, checkFirst: true, checkReplies: true, sendPerDay: 5,
   smtpHost: '', smtpPort: 465, smtpUser: '', smtpPass: '', imapHost: '', fromName: '', fromTitle: '', bookingLink: '', address: '', callsWith: '',
   magnets: MAGNETS(),
@@ -51,7 +51,7 @@ const mask = (v: string) => (v ? `••••${v.slice(-4)}` : '');
 /** The settings a browser may see: no password, no webhook. */
 export function publicSettings(tenantId = currentTenantId()): OutboundSettings {
   const s = settings(tenantId);
-  return { ...s, smtpPass: mask(s.smtpPass), discordWebhook: mask(s.discordWebhook) };
+  return { ...s, smtpPass: mask(s.smtpPass), discordWebhook: mask(s.discordWebhook), discordBot: mask(s.discordBot) };
 }
 
 const WORDS = ['about', 'services', 'ideal', 'profile', 'signals', 'rules'] as const;
@@ -84,7 +84,9 @@ export function saveSettings(p: Partial<Record<keyof OutboundSettings, unknown>>
     signals: text(p.signals, s.signals, 2000), rules: text(p.rules, s.rules, 4000), never: text(p.never, s.never, 2000),
     sectors: text(p.sectors, s.sectors, 600), provinces: text(p.provinces, s.provinces, 300), sizeMin: num(p.sizeMin, s.sizeMin, 1, 100000), sizeMax: num(p.sizeMax, s.sizeMax, 2, 1000000), avoid: text(p.avoid, s.avoid, 20000),
     writer: p.writer === 'sonnet' || p.writer === 'haiku' ? p.writer : s.writer,
-    discordWebhook: secret(p.discordWebhook, s.discordWebhook),
+    discordWebhook: secret(p.discordWebhook, s.discordWebhook), discordBot: secret(p.discordBot, s.discordBot), askHour: num(p.askHour, s.askHour, 6, 16), askWho: text(p.askWho, s.askWho, 300),
+    // What Thuso learnt from Discord: kept while the token and webhook stay the same, never from the browser.
+    ...(s.bot && secret(p.discordBot, s.discordBot) === s.discordBot && secret(p.discordWebhook, s.discordWebhook) === s.discordWebhook ? { bot: s.bot } : {}),
     sendingOn: bool(p.sendingOn, s.sendingOn), checkFirst: bool(p.checkFirst, s.checkFirst), checkReplies: bool(p.checkReplies, s.checkReplies), sendPerDay: num(p.sendPerDay, s.sendPerDay, 1, 40),
     smtpHost: text(p.smtpHost, s.smtpHost, 120), smtpPort: num(p.smtpPort, s.smtpPort, 1, 65535), smtpUser: text(p.smtpUser, s.smtpUser, 160), smtpPass: secret(p.smtpPass, s.smtpPass), imapHost: text(p.imapHost, s.imapHost, 120),
     fromName: text(p.fromName, s.fromName, 80), fromTitle: text(p.fromTitle, s.fromTitle, 100), bookingLink: p.bookingLink !== undefined ? httpLink(p.bookingLink) : s.bookingLink, address: text(p.address, s.address, 300), callsWith: text(p.callsWith, s.callsWith, 120),
@@ -95,6 +97,16 @@ export function saveSettings(p: Partial<Record<keyof OutboundSettings, unknown>>
   settingsDoc.set(next, tenantId);
   return next;
 }
+
+/** What Thuso learnt about the Discord bot (or nothing, when there is no token). */
+export function saveBot(bot: DiscordBot | undefined, tenantId = currentTenantId()) {
+  const s = settings(tenantId);
+  if (bot) s.bot = bot; else delete s.bot;
+  settingsDoc.save(tenantId);
+}
+
+/** The day's first emails are asked about in the B2B channel, with tick-boxes: the bot is in the server and Discord sends the ticks to Thuso. */
+export const askReady = (s: OutboundSettings): boolean => Boolean(s.discordBot && s.bot?.appId && s.bot.channelId && s.bot.inServer && s.bot.endpoint);
 
 /** What is still missing before Thuso may search (it would not know what to look for). */
 export function missingForResearch(s: OutboundSettings): string[] {

@@ -105,7 +105,7 @@ function Today({ data, act, open, go }: { data: Overview; act: Act; open: (id: s
       {check.length > 0 && (
         <section className="pg-card">
           <div className="pg-card-h">
-            <div><h2><Icon name="mail" size={16} /> Emails to check ({check.length})</h2><p className="pg-sub">Open one to read or change it. Once it is OK it goes on a weekday between 08:30 and 16:30, {data.sending.perDay} first emails a day.{data.sending.blocked ? ` Not yet: ${data.sending.blocked}` : ''}</p></div>
+            <div><h2><Icon name="mail" size={16} /> Emails to check ({check.length})</h2><p className="pg-sub">Open one to read or change it. Once it is OK it goes on a weekday between 08:30 and 16:30, {data.sending.perDay} first emails a day.{data.ask.ready ? ` They are also asked about in the B2B channel each weekday at ${String(data.ask.hour).padStart(2, '0')}:00, to tick there.` : ''}{data.sending.blocked ? ` Not yet: ${data.sending.blocked}` : ''}</p></div>
             {data.canManage && check.length > 1 && <button type="button" className="btn ghost sm" disabled={Boolean(busy)} onClick={() => { if (window.confirm(`OK all ${check.length} emails as they are, without opening them?`)) void run('okall', { action: 'sendOk', ids: check.map((c) => c.id) }); }}>{busy === 'okall' ? 'Working…' : 'OK them all'}</button>}
           </div>
           <div className="ob-rows">
