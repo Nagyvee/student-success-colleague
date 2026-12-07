@@ -147,14 +147,38 @@ export function lessons(all: Company[]): string {
   ].filter(Boolean).join('\n');
 }
 
+/* Where each kind of sign is written down. A search for the sign alone finds the big names (all known, or too
+ * big); these are the places where companies of 20 to 200 people show it. */
+const WHERE: [RegExp, string][] = [
+  [/b-?bb?ee/i, 'B-BBEE certificates that companies publish on their own websites (often a PDF, from a QSE or EME), issued about a year ago, so they run out soon'],
+  [/junior|intern|graduate/i, 'job adverts that name the employer (its own careers page, or a job board where the company itself advertises, never a recruiter) for junior, intern or graduate posts'],
+  [/learnership|skills programme/i, "a company's own news or careers page announcing a learnership or skills programme, local news, and industry bodies' news that names the employers"],
+  [/system|digital/i, "software suppliers' and their South African partners' customer stories and case studies (Sage, SAP Business One, Microsoft Dynamics, Odoo, Acumatica, Syspro, Zoho) about a South African company that went live with a new system"],
+  [/software|data|IT support|cyber/i, 'job adverts that name the employer for IT support, developer, data or cybersecurity posts, at companies that are not IT firms or recruiters'],
+  [/grow|branch|contract|funding|expan/i, 'business news and press releases about a new branch, office, plant or warehouse, a large contract or new funding (Bizcommunity, ITWeb, TechCentral, Engineering News, Ventureburn, local business news)'],
+];
+/** Where this sign is written down, or ''. */
+export const whereFor = (sign: string) => WHERE.find(([re]) => re.test(sign))?.[1] || '';
+
 /** A different place, sector and sign to look at each time, so the searches do not find the same companies. */
-export function angleOf(s: OutboundSettings, n: number): string {
-  const pick = (xs: string[], step: number) => (xs.length ? xs[(n * step) % xs.length] : '');
-  const idea = s.searchIdeas.length && n % 2 === 1 ? s.searchIdeas[((n - 1) / 2) % s.searchIdeas.length] : '';
-  const place = pick(split(s.provinces), 1) || 'South Africa';
-  const signs = signsOf(s);
-  return idea ? `${idea} (${place})` : `${[pick(split(s.sectors), 1) || 'companies like our ideal ones', `in ${place}`, pick(signs, 5)].join(', ')}`;
+function angleParts(s: OutboundSettings, n: number): { text: string; sign: string } {
+  const sectors = split(s.sectors), places = split(s.provinces), signs = signsOf(s);
+  // With search ideas every other look is one of them; the rest go round every sector, place and sign in turn
+  // (counted by themselves, so no sector, place or sign is skipped).
+  const ideas = s.searchIdeas.length > 0;
+  const m = ideas ? Math.floor(n / 2) : n;
+  const at = <T,>(xs: T[], i: number) => (xs.length ? xs[((i % xs.length) + xs.length) % xs.length] : undefined);
+  // Each moves on every time, and shifts by one when the list before it comes round, so all of them meet.
+  const sign = at(signs, m) || '';
+  const sector = at(sectors, m + Math.floor(m / Math.max(1, signs.length)));
+  const place = at(places, m + Math.floor(m / Math.max(1, sectors.length))) || 'South Africa';
+  if (ideas && n % 2 === 1) return { text: `${at(s.searchIdeas, (n - 1) / 2)} (${place})`, sign: '' };
+  return { text: [sector || 'companies like our ideal ones', `in ${place}`, sign].join(', '), sign };
 }
+export const angleOf = (s: OutboundSettings, n: number): string => angleParts(s, n).text;
+
+/** Searches for new names in one step (the AI runs three at once; with fewer it gives up after one round). */
+export const DISCOVER_SEARCHES = 5;
 
 export const seenIn = (a: Pick<Answer, 'urls'>, url: string) => { const u = httpLink(url); return Boolean(u) && [...a.urls].some((x) => httpLink(x).replace(/[#?].*$/, '').replace(/\/$/, '') === u.replace(/[#?].*$/, '').replace(/\/$/, '')); };
 const hostSeen = (a: Answer, domain: string) => [...a.urls].some((x) => domainOf(x) === domain || domainOf(x).endsWith(`.${domain}`));
@@ -163,7 +187,7 @@ const hostSeen = (a: Answer, domain: string) => [...a.urls].some((x) => domainOf
 const tellWords = (name: string) => nameKey(name).split(' ').filter((x) => x.length > 2 && !/^(the|and|group|holdings?|company|services?|solutions?|south|africa|african|international|consulting|technologies|technology|systems)$/.test(x));
 const isNamed = (text: string, name: string) => { const t = text.slice(0, 60_000).toLowerCase(); const w = tellWords(name); return (w.length ? w.slice(0, 2) : nameKey(name).split(' ')).every((x) => t.includes(x)); };
 
-const FITS = 'where a page shows one of the signs, in about the last year, each with its own website (not a directory, job board or social page). Being the right size or sector is not a sign, and nor is a page about a whole industry that only names it in passing. Best of all: AI, new systems, technical hiring, or a learnership in IT, data or digital work. A company that sells AI or software is only a fit when it is hiring or training its own people. Leave out recruiters and staffing firms, anyone who sells training, universities, government and South African offices of foreign groups';
+const FITS = 'where a page shows one of the signs, in about the last year (a website, when given, is the company\'s own: never a directory, job board, news or social page). Being the right size or sector is not a sign, and nor is a page about a whole industry that only names it in passing. Best of all: AI, new systems, technical hiring, or a learnership in IT, data or digital work. A company that sells AI or software is only a fit when it is hiring or training its own people. Leave out recruiters and staffing firms, anyone who sells training, universities, government and South African offices of foreign groups';
 
 /** Companies we do not know yet: a short search, and the lists it turned up, read here. */
 export async function discover(angle: number, tenantId = currentTenantId()): Promise<Candidate[]> {
@@ -172,24 +196,32 @@ export async function discover(angle: number, tenantId = currentTenantId()): Pro
   const known = [...new Set([...companies(tenantId).sort((a, b) => b.foundAt - a.foundAt).slice(0, 400).map((c) => c.name), ...ideals(tenantId).map((x) => x.name), ...s.avoid.split(/\n+/).map((x) => x.trim()).filter(Boolean)])].map((x) => x.slice(0, 60));
   const system = `You find companies that could become clients of ${getAcademyContext(tenantId).academyName}, a South African academy. You only list real companies you read about here.`;
   const about = `${wanted(s)}\n${lessons(companies(tenantId))}`;
+  const look = angleParts(s, angle);
+  const where = whereFor(look.sign);
   const a = await ask({
     system,
-    prompt: `${about}\n\nLook at: ${angleOf(s, angle)}\n\nSearch the web (South African companies only). List up to 15 companies ${FITS}, and every company named here (we know them already, or our team is talking to them): ${known.join('; ') || 'none yet'}. When the obvious names are all here, look further: smaller, regional or less known ones. Also give up to three pages from the results that name many South African companies with such a sign (learnership and graduate lists, news roundups, award and employer lists): they are read next.\n\nEnd with one JSON object in a code block: {"companies": [{"name": "", "website": "https://…", "sign": the number of the sign it shows, "why": "one line: what the page says, and when", "url": "the page you read it on"}], "lists": ["page address"]}`,
-    kind: 'find', searches: 2, maxTokens: 4000,
+    prompt: `${about}\n\nLook at: ${look.text}${where ? `\nWhere to find it: ${where}.` : ''}\n\nSearch the web (South African companies only): up to ${DISCOVER_SEARCHES} searches, each a different way in (other words, a town, a trade, a kind of page). List up to 15 companies ${FITS}, and every company named here (we know them already, or our team is talking to them): ${known.join('; ') || 'none yet'}. When the obvious names are all here, look further: smaller, regional or less known ones. Also give up to three pages from the results that name many South African companies with such a sign (learnership and graduate lists, news roundups, award and employer lists): they are read next.\n\nA company whose website you did not see is still listed: leave "website" empty and it is looked up next.\n\nEnd with one JSON object in a code block: {"companies": [{"name": "", "website": "its own site, https://…, or \\"\\"", "sign": the number of the sign it shows, "why": "one line: what the page says, and when", "url": "the page you read it on"}], "lists": ["page address"]}`,
+    kind: 'find', searches: DISCOVER_SEARCHES, maxTokens: 4000,
   });
   const out: Candidate[] = [];
   // Why names were not kept, so a search that ends with nobody new can say why.
   const not = { taken: 0, sign: 0, site: 0, page: 0 };
   let named = 0;
-  const add = (x: Record<string, unknown>, url: string) => {
+  // Named with a sign on a page that was checked, but without a website of its own in the results: looked up next.
+  const homeless: { x: Record<string, unknown>; url: string; name: string }[] = [];
+  const add = (x: Record<string, unknown>, url: string, again = false) => {
     const name = str(x?.name, 120);
     if (!name) return;
-    named++;
+    if (!again) named++;
     const website = httpLink(x?.website) || (domainOf(str(x?.website)) ? `https://${domainOf(str(x?.website))}/` : '');
     const domain = domainOf(website);
     const sign = signAt(s, x?.sign);
-    if (!theirOwnSite(domain)) { not.site++; return; }
     if (!sign) { not.sign++; return; }
+    if (!theirOwnSite(domain)) {
+      if (again || blockedReason({ name, domain: '' }, tenantId)) { not.site++; return; }
+      if (!homeless.some((h) => nameKey(h.name) === nameKey(name)) && !out.some((y) => nameKey(y.name) === nameKey(name))) homeless.push({ x, url, name });
+      return;
+    }
     if (out.some((y) => y.domain === domain || nameKey(y.name) === nameKey(name)) || blockedReason({ name, domain }, tenantId)) { not.taken++; return; }
     out.push({ name, website, domain, why: str(x?.why, 300), url, from: 'research', sign });
   };
@@ -207,7 +239,7 @@ export async function discover(angle: number, tenantId = currentTenantId()): Pro
   if (lists.length) {
     const b = await ask({
       system,
-      prompt: `${about}\n\nPages that name companies:\n${lists.map((l, i) => `=== PAGE ${i + 1}\n${l.text}`).join('\n\n')}\n\nList up to 25 South African companies from these pages ${FITS}. A website that is not on the page is given only when you are sure of it, otherwise leave the company out. Leave out every company named here: ${known.join('; ') || 'none yet'}.\n\nEnd with one JSON object in a code block: {"companies": [{"name": "as the page writes it", "website": "https://…", "sign": the number of the sign it shows, "why": "one line: what the page says, and when", "page": the number of the page}]}`,
+      prompt: `${about}\n\nPages that name companies:\n${lists.map((l, i) => `=== PAGE ${i + 1}\n${l.text}`).join('\n\n')}\n\nList up to 25 South African companies from these pages ${FITS}. A website that is not on the page is given only when you are sure of it; otherwise leave "website" empty and it is looked up next. Leave out every company named here: ${known.join('; ') || 'none yet'}.\n\nEnd with one JSON object in a code block: {"companies": [{"name": "as the page writes it", "website": "https://…", "sign": the number of the sign it shows, "why": "one line: what the page says, and when", "page": the number of the page}]}`,
       kind: 'find', maxTokens: 4000,
     });
     for (const x of rows(jsonOf<{ companies?: unknown }>(b)?.companies)) {
@@ -217,8 +249,30 @@ export async function discover(angle: number, tenantId = currentTenantId()): Pro
       else if (str(x?.name)) { named++; not.page++; }
     }
   }
+  // Their websites, looked up by name: kept when a search result is the site, or when the site, opened here, names
+  // the company (research checks that again, page by page).
+  if (homeless.length) {
+    const want = homeless.slice(0, DISCOVER_SEARCHES);
+    not.site += homeless.length - want.length;
+    const c = await ask({
+      system,
+      prompt: `Find the official website of each of these South African companies:\n${want.map((h, i) => `${i + 1}. ${h.name}${str(h.x?.why) ? ` (${str(h.x?.why, 140)})` : ''}`).join('\n')}\n\nSearch the web for each by name. Give a website only when a search result shows it is that company's own site (not a directory, job board, news or social page, and not another company with a similar name), otherwise "".\n\nEnd with one JSON object in a code block: {"sites": [{"n": 1, "website": "https://…"}]}`,
+      kind: 'find', searches: Math.min(DISCOVER_SEARCHES, want.length), maxTokens: 1500,
+    });
+    const sited = new Set<number>();
+    for (const r of rows(jsonOf<{ sites?: unknown }>(c)?.sites)) {
+      const n = Math.round(Number(r?.n)) - 1;
+      const site = httpLink(r?.website);
+      if (!want[n] || sited.has(n) || !site || !theirOwnSite(domainOf(site))) continue;
+      if (!hostSeen(c, domainOf(site)) && !isNamed(await readPage(site, 30_000), want[n].name)) continue;
+      sited.add(n);
+      add({ ...want[n].x, website: site }, want[n].url, true);
+    }
+    not.site += want.length - sited.size;
+  }
   const run = runState(tenantId);
-  run.lastFind = !named ? `${angleOf(s, angle)}: no companies came up` : [`${angleOf(s, angle)}: ${named} names, ${out.length} new`, not.taken && `${not.taken} already looked at or on the team's lists`, not.sign && `${not.sign} without a sign`, not.site && `${not.site} without a website of their own`, not.page && `${not.page} not on a page that could be checked`].filter(Boolean).join(', ');
+  run.lastFind = !j ? `${look.text}: the AI gave no answer Thuso could read${a.stop === 'max_tokens' ? ' (it was cut off)' : ''}`
+    : !named ? `${look.text}: no companies came up` : [`${look.text}: ${named} names, ${out.length} new`, not.taken && `${not.taken} already looked at or on the team's lists`, not.sign && `${not.sign} without a sign`, not.site && `${not.site} without a website of their own`, not.page && `${not.page} not on a page that could be checked`].filter(Boolean).join(', ');
   saveRun(tenantId);
   return out.slice(0, 40);
 }
@@ -301,7 +355,10 @@ export async function research(cand: Candidate, tenantId = currentTenantId()): P
   const open = s.magnets.filter((x) => x.on && x.when === 'open');
   const like = ideals(tenantId).slice(0, 80).map((x) => x.name);
   const system = `You research one company for the sales team of ${getAcademyContext(tenantId).academyName}, a South African academy. Short, factual, commercial. Every fact carries the address of the page it is on. Today is ${new Date().toISOString().slice(0, 10)}.`;
-  const about = `${wanted(s)}\n${open.length ? `What we can offer for free first: ${open.map((x) => `${x.name} [${x.id}]${x.about ? `: ${x.about}` : ''}`).join('; ')}` : ''}\n\nThe company: ${cand.name} (${cand.website}). ${cand.why}\n${like.length ? `Our ideal companies, to compare: ${like.join(', ')}.` : ''}`;
+  // Where its sign was seen came up in a real search (or is a page read here): what it said there counts, with that
+  // address, even when the page cannot be opened again (job boards shut readers out).
+  const seenAt = cand.from === 'research' && cand.url ? cand.url : '';
+  const about = `${wanted(s)}\n${open.length ? `What we can offer for free first: ${open.map((x) => `${x.name} [${x.id}]${x.about ? `: ${x.about}` : ''}`).join('; ')}` : ''}\n\nThe company: ${cand.name} (${cand.website}). ${cand.why}${seenAt ? ` (seen today in a web search, on ${seenAt}: a fact from it gives that address, with how old the page is)` : ''}\n${like.length ? `Our ideal companies, to compare: ${like.join(', ')}.` : ''}`;
   // Its site, read here and sent once; where it was named, when that is another page.
   const found: { cert?: string } = {};
   const site = await readSite(cand.website, 6, found);
@@ -335,9 +392,9 @@ export async function research(cand: Candidate, tenantId = currentTenantId()): P
     a = await ask({ system, prompt: `${about}\n\nOpen its website first (two pages at most)${signPage ? `, and the page where it was named (${signPage})` : ''}, then search once for what it did in about the last year and its size.\n\n${answerIn(open)}`, kind: 'read', searches: 1, fetches: signPage ? 3 : 2, maxTokens: 4000 });
     j = jsonOf<Record<string, unknown>>(a);
   }
-  if (!j) return { company: null, why: 'the AI gave no usable answer' };
+  if (!j) return { company: null, why: `the AI gave no usable answer${a.stop === 'max_tokens' ? ' (it was cut off)' : ''}` };
   let score = Math.max(0, Math.min(10, Math.round(Number(j.score) || 0)));
-  const opened = (url: string) => seenIn(a, url) || a.pages.has(url);
+  const opened = (url: string) => seenIn(a, url) || a.pages.has(url) || (Boolean(seenAt) && seenIn({ urls: new Set([seenAt]) }, url));
   const facts: Fact[] = (Array.isArray(j.facts) ? j.facts as Record<string, unknown>[] : [])
     .map((f) => ({ text: str(f?.text, 300), url: httpLink(f?.url), sign: signAt(s, f?.sign) })).filter((f) => f.text && opened(f.url));
   // The certificate, checked here (the date decides, not the AI): a sign of its own when it is due.

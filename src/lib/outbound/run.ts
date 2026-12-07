@@ -22,7 +22,8 @@ import { blockedReason, companies, countCompany, domainOf, isWeekday, log, missi
  * mailbox and keeps the interested warm. */
 
 /** The most one step may cost: a step only starts when there is room for it. */
-const DISCOVER_USD = 0.06;
+/** Five searches for names, and up to five more to look up the websites of those named without one. */
+const DISCOVER_USD = 0.12;
 const RESEARCH_USD = 0.06;
 /** The most "Find 5 now" may cost for each one asked for. */
 const ASKED_USD = 0.1;
@@ -102,6 +103,7 @@ export async function researchStep(tenantId = currentTenantId(), now = Date.now(
       const found = await discover(run.angle, tenantId);
       run.angle++;
       run.dry = found.length ? 0 : run.dry + 1;
+      if (extra && run.find && run.lastFind) run.find.searches = [...(run.find.searches || []), run.lastFind].slice(-12);
       savePool(found, tenantId);
       run.doing = ''; run.lastError = ''; saveRun(tenantId);
       return `found ${found.length}`;
@@ -125,6 +127,8 @@ export async function researchStep(tenantId = currentTenantId(), now = Date.now(
         else if (good) t.good++;
         else if (out.company.score < s.minScore) { t.low++; if (!out.company.facts.some((f) => f.sign)) t.noSign++; }
         else t.noAddress++;
+        const said = !out.company ? out.why : good || out.company.score < s.minScore ? out.company.scoreWhy : 'good, but no email address on its own pages';
+        t.seen = [...(t.seen || []), { name: out.company?.name || cand.name, score: out.company?.score || 0, why: said.slice(0, 200), good }].slice(-40);
       }
       if (run.extra <= 0) endFind(run, `it found all ${t?.asked || 'it was asked for'}`, now);
       else if (run.looks <= 0) endFind(run, `it looked at ${t?.looked || 'the most'} companies, the most for one search`, now);

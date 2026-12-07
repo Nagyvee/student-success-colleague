@@ -150,7 +150,8 @@ test('what the ideal companies have in common is learnt, kept as words people ca
 
 test('only companies that came up in the searches, with their own site, not known and not blocked', () => T(async () => {
   company({ name: 'Known One', domain: 'known.co.za' });
-  ai = () => ({
+  // "Social" has a sign but only a social page: its site is looked up, and the one given cannot be checked.
+  ai = (r) => /official website/.test(String(r.messages[0].content)) ? { content: [json({ sites: [{ n: 1, website: 'https://social-unseen.co.za/' }] })] } : ({
     content: [searched('https://www.good.co.za/careers', 'https://news.example/list', 'https://linkedin.com/company/social'), json({ companies: [
       { name: 'Good Co', website: 'https://good.co.za', sign: 1, why: 'hiring juniors', url: 'https://www.good.co.za/careers' },
       { name: 'Big Enough', website: 'https://good2.co.za', sign: 0, why: 'the right size', url: 'https://news.example/list' },
@@ -168,8 +169,44 @@ test('only companies that came up in the searches, with their own site, not know
   assert.match(String(asked[0].messages[0].content), /every company named here[^:]*: [^\n]*Known One/);
   assert.equal(asked[0].tools![0].type, 'web_search_20250305');
   assert.match(String((asked[0].messages[0].content)), /20 to 200 employees/);
-  // 6 searches are 6 cents; 20,000 tokens in and 1,000 out are a quarter of a cent.
-  assert.ok(Math.abs(m.st.spend().usd - 0.0625) < 1e-9, String(m.st.spend().usd));
+  assert.equal(asked[0].tools![0].max_uses, m.re.DISCOVER_SEARCHES, 'room for a second round of searches');
+  assert.match(String(asked[0].messages[0].content), /Where to find it: job adverts that name the employer/);
+  // The model thinks first: room for that on top of the answer.
+  assert.equal((asked[0] as unknown as { max_tokens: number }).max_tokens, 4000 + m.ask.THINKING_ROOM);
+  // 6 searches are 6 cents; 20,000 tokens in and 1,000 out are a quarter of a cent (and the same again for the look-up, without searches).
+  assert.ok(Math.abs(m.st.spend().usd - 0.065) < 1e-9, String(m.st.spend().usd));
+}));
+
+test('named with a sign but no website: Thuso looks the site up, and keeps it only when a result or the site itself shows it', () => T(async () => {
+  sites['https://www.bosun-like.co.za/'] = '<title>Bosun Like Bricks</title><p>Bosun Like makes bricks in Cape Town.</p>';
+  ai = (r) => /official website/.test(String(r.messages[0].content))
+    ? { content: [searched('https://www.heneways.co.za/'), json({ sites: [{ n: 1, website: 'https://www.heneways.co.za/' }, { n: 2, website: 'https://www.bosun-like.co.za/' }, { n: 3, website: 'https://made-up-site.co.za/' }, { n: 4, website: 'https://www.facebook.com/x' }] })], usage: { server_tool_use: { web_search_requests: 4, web_fetch_requests: 0 } } }
+    : { content: [searched('https://news.example/freight'), json({ companies: [
+      { name: 'Heneways Freight', website: '', sign: 1, why: 'moved to cloud PCs', url: 'https://news.example/freight' },
+      { name: 'Bosun Like', website: '', sign: 1, why: 'a new plant', url: 'https://news.example/freight' },
+      { name: 'Ghost Movers', website: '', sign: 1, why: 'x', url: 'https://news.example/freight' },
+      { name: 'Social Only', website: 'https://www.facebook.com/x', sign: 1, why: 'x', url: 'https://news.example/freight' },
+      { name: 'No Page', website: '', sign: 1, why: 'x', url: 'https://nowhere.example/' },
+    ] })] };
+  const found = await m.re.discover(0);
+  // Heneways: its site came up in the search. Bosun Like: its site, opened here, names it. The rest: nothing to check.
+  assert.deepEqual(found.map((x) => [x.name, x.domain, x.url]), [['Heneways Freight', 'heneways.co.za', 'https://news.example/freight'], ['Bosun Like', 'bosun-like.co.za', 'https://news.example/freight']]);
+  const look = asked.find((r) => /official website/.test(String(r.messages[0].content)))!;
+  assert.match(String(look.messages[0].content), /1\. Heneways Freight \(moved to cloud PCs\)[\s\S]*4\. Social Only/);
+  assert.doesNotMatch(String(look.messages[0].content), /No Page/, 'only names on a page that came up are looked up');
+  assert.deepEqual(look.tools!.map((t) => [t.type, t.max_uses]), [['web_search_20250305', 4]]);
+  assert.match(m.st.runState().lastFind!, /5 names, 2 new, 2 without a website of their own, 1 not on a page that could be checked/);
+}));
+
+test('the searches go round every sign, sector and place, with the search ideas in between', () => T(() => {
+  m.st.saveSettings({ searchIdeas: ['idea one'], sectors: 'A, B, C', provinces: 'P, Q', signals: 'one\ntwo\nthree\nfour\nfive' });
+  const looks = Array.from({ length: 30 }, (_, n) => m.re.angleOf(m.st.settings(), n));
+  assert.ok(looks.filter((_, n) => n % 2 === 1).every((x) => /^idea one \((P|Q)\)$/.test(x)));
+  const own = looks.filter((_, n) => n % 2 === 0);
+  for (const w of ['one', 'two', 'three', 'four', 'five']) assert.ok(own.some((x) => x.endsWith(`, ${w}`)), w);
+  for (const sec of ['A', 'B', 'C']) for (const p of ['P', 'Q']) assert.ok(own.some((x) => x.startsWith(`${sec}, in ${p},`)), `${sec} in ${p}`);
+  assert.equal(m.re.whereFor('its B-BBEE certificate expires soon').slice(0, 17), 'B-BBEE certificat');
+  assert.equal(m.re.whereFor('something of our own'), '');
 }));
 
 const CAND = { name: 'Good Co', website: 'https://good.co.za/', domain: 'good.co.za', why: 'hiring', url: '', from: 'research' as const };
@@ -246,6 +283,10 @@ test('Find 5 now finds that many good ones, looks at three times as many at most
   // It says what it did: how many it looked at, how many were good enough, why the rest were not, and why it stopped.
   const f1 = m.st.runState().find!;
   assert.deepEqual([f1.asked, f1.looked, f1.good, f1.low, f1.noSign, f1.noAddress, f1.ended], [2, 4, 2, 2, 0, 0, 'it found all 2']);
+  // And each one by name, with its score and why, and each search in a line.
+  assert.deepEqual(f1.seen!.map((x) => [x.name, x.score, x.good]), [['Co0x', 8, true], ['Co1x', 4, false], ['Co2x', 4, false], ['Co3x', 8, true]]);
+  assert.equal(f1.searches!.length, 1);
+  assert.match(f1.searches![0], /12 names, 12 new/);
   // Neither its site nor the page where the sign was seen (n.example) could be read here: the AI opens both, so the sign can be checked.
   const researchAsk = asked.find((r) => String(r.messages[0].content).includes('The company: Co1x '))!;
   assert.match(String(researchAsk.messages[0].content), /Open its website first \(two pages at most\), and the page where it was named \(https:\/\/n\.example\/a\)/);
@@ -287,6 +328,11 @@ test('Find 5 now finds that many good ones, looks at three times as many at most
   assert.equal(m.st.runState().extra, 0);
   assert.match(m.st.runState().lastFind!, /^Nobody new in three different searches\. .*no companies came up/);
   assert.equal(m.st.runState().find!.ended, 'three different searches found nobody new');
+  assert.equal(m.st.runState().find!.searches!.length, 3, 'each of the three searches is there to read');
+  // An answer without its JSON says so, instead of "no companies came up".
+  ai = () => ({ content: [searched('https://n.example/a'), text('I found some companies: Acme, Beta')], stop_reason: 'max_tokens' });
+  await m.re.discover(9);
+  assert.match(m.st.runState().lastFind!, /the AI gave no answer Thuso could read \(it was cut off\)$/);
   assert.equal(m.run.shortWhy('it sells training or staff itself'), 'sells training or staffing');
   assert.equal(m.run.shortWhy('part of Hollard Group, which is marked "learn from it only"'), 'already known or on a list');
 }));

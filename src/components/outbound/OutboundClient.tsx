@@ -223,6 +223,23 @@ function FindSummary({ t, running, min, addressOnly, rest }: { t: NonNullable<Ov
       <b>{running ? `Looking: ${t.looked} looked at so far, ${t.good} of ${t.asked} good enough` : `Last Find: looked at ${t.looked} compan${t.looked === 1 ? 'y' : 'ies'}, ${t.good} good enough`}</b>
       {why.length > 0 && <span>{why.join('; ')}.</span>}
       {!running && t.ended && <span>It stopped because {t.ended}.</span>}
+      {(t.seen?.length || t.searches?.length) ? (
+        <details className="ob-find-more">
+          <summary>What it looked at and searched for</summary>
+          {t.seen && t.seen.length > 0 && (
+            <ul>
+              {t.seen.map((x, i) => (
+                <li key={`${x.name}-${i}`} className={x.good ? 'is-good' : ''}>
+                  <b>{x.name}</b> <em>{x.score ? `${x.score}/10` : 'left out'}</em> <span>{x.why}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {t.searches && t.searches.length > 0 && (
+            <ol>{t.searches.map((x, i) => <li key={i}>{x}</li>)}</ol>
+          )}
+        </details>
+      ) : null}
       {!running && t.good < t.asked && (t.low > 0 || t.noAddress > 0) && (
         <span className="ob-dim">
           {rest > 0 ? `They are under "Show ${rest} more it looked at" below: you can still say Yes to any of them. ` : ''}

@@ -50,6 +50,10 @@ export interface FindTally {
   noAddress: number;
   /** Left out before scoring, by reason ("sells training", "too big"...). */
   left: Record<string, number>;
+  /** Each company it looked at, in order: its score (0 when left out before scoring) and why, in a line. */
+  seen?: { name: string; score: number; why: string; good: boolean }[];
+  /** Each search for new names, in a line: what it looked for and what came of it. */
+  searches?: string[];
   /** Why it stopped, once it has. */
   ended?: string;
   endedAt?: number;

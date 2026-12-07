@@ -129,6 +129,15 @@
 .ob-find.is-running { border-color:var(--wash-2); background:var(--wash); }
 .ob-find.is-good { border-color:var(--good-line); background:var(--good-wash); }
 .ob-find.is-none { border-color:var(--warn-line); background:var(--warn-wash); }
+.ob-find-more { margin-top:4px; }
+.ob-find-more summary { cursor:pointer; color:var(--ink); font-weight:600; width:max-content; max-width:100%; }
+.ob-find-more ul, .ob-find-more ol { margin:8px 0 2px; padding:0; display:flex; flex-direction:column; gap:6px; }
+.ob-find-more ul { list-style:none; }
+.ob-find-more ol { padding-left:18px; color:var(--muted); font-size:12px; }
+.ob-find-more ul li { padding:6px 8px; border-radius:8px; background:var(--surface); border:1px solid var(--line); }
+.ob-find-more ul li.is-good { border-color:var(--good-line); }
+.ob-find-more li em { font-style:normal; font-size:12px; font-weight:600; color:var(--muted); margin:0 4px; }
+.ob-find-more li span { display:block; color:var(--ink-2); font-size:12px; }
 
 /* Call them: no answer to our email */
 .ob-calls { display:flex; flex-direction:column; gap:10px; }
