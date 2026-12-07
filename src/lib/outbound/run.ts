@@ -25,8 +25,9 @@ import { blockedReason, companies, countCompany, domainOf, isWeekday, log, missi
 /** Five searches for names, and up to five more to look up the websites of those named without one. */
 const DISCOVER_USD = 0.12;
 const RESEARCH_USD = 0.06;
-/** The most "Find 5 now" may cost for each one asked for. */
-const ASKED_USD = 0.1;
+/** The most "Find 5 now" may cost for each one asked for. About one company in three that is looked at is good
+ *  enough (a look costs about 6 cents, a search for names about 10), so a good one costs about 25 cents. */
+const ASKED_USD = 0.25;
 /** Kept back from research, so answering someone who wrote never waits for next month. */
 const reserve = (budget: number) => Math.min(1, budget * 0.05);
 

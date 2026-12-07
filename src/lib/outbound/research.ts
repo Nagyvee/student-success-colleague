@@ -187,7 +187,10 @@ const hostSeen = (a: Answer, domain: string) => [...a.urls].some((x) => domainOf
 const tellWords = (name: string) => nameKey(name).split(' ').filter((x) => x.length > 2 && !/^(the|and|group|holdings?|company|services?|solutions?|south|africa|african|international|consulting|technologies|technology|systems)$/.test(x));
 const isNamed = (text: string, name: string) => { const t = text.slice(0, 60_000).toLowerCase(); const w = tellWords(name); return (w.length ? w.slice(0, 2) : nameKey(name).split(' ')).every((x) => t.includes(x)); };
 
-const FITS = 'where a page shows one of the signs, in about the last year (a website, when given, is the company\'s own: never a directory, job board, news or social page). Being the right size or sector is not a sign, and nor is a page about a whole industry that only names it in passing. Best of all: AI, new systems, technical hiring, or a learnership in IT, data or digital work. A company that sells AI or software is only a fit when it is hiring or training its own people. Leave out recruiters and staffing firms, anyone who sells training, universities, government and South African offices of foreign groups';
+/** A name that says it sells training or people (an academy, a college, a recruiter): left out before anything is paid for. */
+export const SELLER_NAME = /\b(academy|academies|training|trainers?|institute|college|colleges|university|school|schools|e-?learning|learning|tutors?|tutoring|recruit\w*|staffing|personnel|placements?|labour|headhunt\w*|skills)\b/i;
+
+const FITS ='where a page shows one of the signs, in about the last year (a website, when given, is the company\'s own: never a directory, job board, news or social page). Being the right size or sector is not a sign, and nor is a page about a whole industry that only names it in passing. Best of all: AI, new systems, technical hiring, or a learnership in IT, data or digital work. A company that sells AI or software is only a fit when it is hiring or training its own people. Leave out recruiters and staffing firms, anyone who sells training, universities, government and South African offices of foreign groups';
 
 /** Companies we do not know yet: a short search, and the lists it turned up, read here. */
 export async function discover(angle: number, tenantId = currentTenantId()): Promise<Candidate[]> {
@@ -205,7 +208,7 @@ export async function discover(angle: number, tenantId = currentTenantId()): Pro
   });
   const out: Candidate[] = [];
   // Why names were not kept, so a search that ends with nobody new can say why.
-  const not = { taken: 0, sign: 0, site: 0, page: 0 };
+  const not = { taken: 0, sign: 0, site: 0, page: 0, sells: 0 };
   let named = 0;
   // Named with a sign on a page that was checked, but without a website of its own in the results: looked up next.
   const homeless: { x: Record<string, unknown>; url: string; name: string }[] = [];
@@ -213,6 +216,8 @@ export async function discover(angle: number, tenantId = currentTenantId()): Pro
     const name = str(x?.name, 120);
     if (!name) return;
     if (!again) named++;
+    // Its name says it sells training or people: never a client, so not worth a paid look.
+    if (SELLER_NAME.test(name)) { not.sells++; return; }
     const website = httpLink(x?.website) || (domainOf(str(x?.website)) ? `https://${domainOf(str(x?.website))}/` : '');
     const domain = domainOf(website);
     const sign = signAt(s, x?.sign);
@@ -272,7 +277,7 @@ export async function discover(angle: number, tenantId = currentTenantId()): Pro
   }
   const run = runState(tenantId);
   run.lastFind = !j ? `${look.text}: the AI gave no answer Thuso could read${a.stop === 'max_tokens' ? ' (it was cut off)' : ''}`
-    : !named ? `${look.text}: no companies came up` : [`${look.text}: ${named} names, ${out.length} new`, not.taken && `${not.taken} already looked at or on the team's lists`, not.sign && `${not.sign} without a sign`, not.site && `${not.site} without a website of their own`, not.page && `${not.page} not on a page that could be checked`].filter(Boolean).join(', ');
+    : !named ? `${look.text}: no companies came up` : [`${look.text}: ${named} names, ${out.length} new`, not.taken && `${not.taken} already looked at or on the team's lists`, not.sells && `${not.sells} selling training or staff, by their name`, not.sign && `${not.sign} without a sign`, not.site && `${not.site} without a website of their own`, not.page && `${not.page} not on a page that could be checked`].filter(Boolean).join(', ');
   saveRun(tenantId);
   return out.slice(0, 40);
 }

@@ -187,6 +187,8 @@ test('named with a sign but no website: Thuso looks the site up, and keeps it on
       { name: 'Ghost Movers', website: '', sign: 1, why: 'x', url: 'https://news.example/freight' },
       { name: 'Social Only', website: 'https://www.facebook.com/x', sign: 1, why: 'x', url: 'https://news.example/freight' },
       { name: 'No Page', website: '', sign: 1, why: 'x', url: 'https://nowhere.example/' },
+      { name: 'Bright Future IT Academy', website: 'https://brightfuture.co.za', sign: 1, why: 'x', url: 'https://news.example/freight' },
+      { name: 'Talent Recruitment SA', website: '', sign: 1, why: 'x', url: 'https://news.example/freight' },
     ] })] };
   const found = await m.re.discover(0);
   // Heneways: its site came up in the search. Bosun Like: its site, opened here, names it. The rest: nothing to check.
@@ -194,8 +196,12 @@ test('named with a sign but no website: Thuso looks the site up, and keeps it on
   const look = asked.find((r) => /official website/.test(String(r.messages[0].content)))!;
   assert.match(String(look.messages[0].content), /1\. Heneways Freight \(moved to cloud PCs\)[\s\S]*4\. Social Only/);
   assert.doesNotMatch(String(look.messages[0].content), /No Page/, 'only names on a page that came up are looked up');
+  // A name that says it sells training or people is left out before anything is paid for (not even looked up).
+  assert.doesNotMatch(String(look.messages[0].content), /Academy|Recruitment/);
   assert.deepEqual(look.tools!.map((t) => [t.type, t.max_uses]), [['web_search_20250305', 4]]);
-  assert.match(m.st.runState().lastFind!, /5 names, 2 new, 2 without a website of their own, 1 not on a page that could be checked/);
+  assert.match(m.st.runState().lastFind!, /7 names, 2 new, 2 selling training or staff, by their name, 2 without a website of their own, 1 not on a page that could be checked/);
+  for (const n of ['Deli Spices Group', 'Boomerang BPO', 'Switch Telecom', 'Badger Holdings', 'iMasFinance Co-operative Ltd', 'Schoolnet Logistics']) assert.ok(!m.re.SELLER_NAME.test(n), n);
+  for (const n of ['CTU Training Solutions', 'Skills Bridge', 'Jobvest Personnel', 'Pinnacle College', 'ABC Staffing']) assert.ok(m.re.SELLER_NAME.test(n), n);
 }));
 
 test('the searches go round every sign, sector and place, with the search ideas in between', () => T(() => {
@@ -274,7 +280,7 @@ test('Find 5 now finds that many good ones, looks at three times as many at most
     const n = Object.keys(score).find((x) => p.includes(`The company: ${x} `))!;
     return { content: [read(`https://${n.toLowerCase()}.co.za/x`, 'x'), json({ ...ANSWER, name: n, facts: [{ text: 'A fact', sign: 1, url: `https://${n.toLowerCase()}.co.za/x` }], contact: {}, score: score[n] })] };
   };
-  assert.match(m.run.findNow(2, 'default', NOW).detail, /2 good ones now, in up to 12 companies, for about \$0\.20 at most/);
+  assert.match(m.run.findNow(2, 'default', NOW).detail, /2 good ones now, in up to 12 companies, for about \$0\.50 at most/);
   const steps: string[] = [];
   for (let i = 0; i < 12; i++) { const x = await m.run.researchStep('default', NOW + i * 20_000); if (!x) break; steps.push(x); }
   assert.deepEqual(steps, ['found 12', 'kept Co0x', 'not good enough: Co1x', 'not good enough: Co2x', 'kept Co3x']);
@@ -315,8 +321,8 @@ test('Find 5 now finds that many good ones, looks at three times as many at most
   let last = '';
   for (let i = 0; i < 20; i++) { const x = await m.run.researchStep('default', NOW + 1_200_000 + i * 20_000); if (!x) break; last = x; }
   assert.equal(last, 'the limit for this search');
-  assert.equal(m.st.runState().find!.ended, 'it reached the $0.20 limit for one search');
-  assert.ok(m.st.spend().usd - from < 0.2 + 0.16, String(m.st.spend().usd - from));
+  assert.equal(m.st.runState().find!.ended, 'it reached the $0.50 limit for one search');
+  assert.ok(m.st.spend().usd - from < 0.5 + 0.16, String(m.st.spend().usd - from));
   assert.ok(m.st.spend().kinds!.find!.calls >= 1 && m.st.spend().kinds!.read!.calls >= 1);
   // Nobody new: three different searches, then it stops, and says why.
   ai = () => ({ content: [searched('https://n.example/a'), json({ companies: [] })] });
@@ -914,6 +920,19 @@ test('the team\'s companies, once a week: only what is new, about them, really i
   // A week later, the same page is not new; and only since the last look.
   assert.deepEqual(await w.watchOne(w.watched()[0], 'default', NOW + 7 * DAY), []);
   assert.match(String(asked.at(-1)!.messages[0].content), /published since 2026-11-22/, 'from a little before the last look');
+  // Told once: the same happening on another page (today, or told in an earlier week) is not new, and its own date is not repeated at the end.
+  ai = () => ({ content: [searched('https://jobs.example/a', 'https://jobs.example/b', 'https://news.example/c'), json({ items: [
+    { text: 'Advertised a 12-month Debt Recovery Learnership in Centurion, starting January 2027, with a R6,000 monthly allowance Dec 2026', sign: 2, url: 'https://jobs.example/a', date: '2026-12-02' },
+    { text: 'Advertised the same Debt Recovery Learnership 2027 with a R6,000 monthly allowance', sign: 2, url: 'https://jobs.example/b', date: '2026-12-03' },
+    { text: 'Hollard announced an AI skills programme for its 300 staff', sign: 5, url: 'https://news.example/c', date: '2026-12-03' },
+  ] })] });
+  const again = await w.watchOne(w.watched()[0], 'default', NOW + 14 * DAY);
+  assert.deepEqual(again.map((i) => i.text), ['Advertised a 12-month Debt Recovery Learnership in Centurion, starting January 2027, with a R6,000 monthly allowance']);
+  assert.match(String(asked.at(-1)!.messages[0].content), /Each happening once[\s\S]*Already told to our team[^\n]*\n- Hollard announced an AI skills programme for 300 staff/);
+  assert.equal(w.withoutDate('Posted a Data Engineer vacancy in George 2026-11-27', '2026-11-27'), 'Posted a Data Engineer vacancy in George');
+  assert.equal(w.withoutDate('Opened a branch in Durban (published 27 November 2026).', '2026-11-27'), 'Opened a branch in Durban');
+  assert.equal(w.withoutDate('A learnership starting January 2027', '2026-11-27'), 'A learnership starting January 2027', 'another date stays');
+  assert.ok(!w.sameNews('Hiring a Data Engineer in George', 'Hiring a Data Analyst in George'), 'two different posts');
 
   // When: after the day's research, spread over the week, one at a time.
   asked.length = 0;
