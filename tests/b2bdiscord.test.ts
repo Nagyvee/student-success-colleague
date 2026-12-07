@@ -36,6 +36,7 @@ const botPosts: Record<string, unknown>[] = [];
 const hookPosts: Record<string, unknown>[] = [];
 let patched: Record<string, unknown> | null = null;
 let appStatus = 200;
+let channelSeen = true;
 
 type M = {
   ctx: typeof import('../src/lib/auth/tenantContext'); acc: typeof import('../src/lib/auth/accounts'); st: typeof import('../src/lib/outbound/store');
@@ -59,7 +60,8 @@ before(async () => {
     if (p === '/api/webhooks/9/b2b') { if (method === 'GET') return reply({ id: '9', channel_id: '222', guild_id: '333' }); hookPosts.push(JSON.parse(String(init?.body || '{}'))); return reply({}); }
     if (p === '/api/v10/applications/@me' && method === 'GET') return appStatus === 200 ? reply({ id: '111', name: 'Thuso', verify_key: PUBLIC, bot: { username: 'Thuso' } }) : reply({ message: '401: Unauthorized' }, appStatus);
     if (p === '/api/v10/applications/@me' && method === 'PATCH') { patched = JSON.parse(String(init?.body || '{}')); return reply({ id: '111' }); }
-    if (p === '/api/v10/channels/222' && method === 'GET') return reply({ id: '222' });
+    if (p === '/api/v10/channels/222' && method === 'GET') return channelSeen ? reply({ id: '222' }) : reply({ message: 'Missing Access' }, 403);
+    if (p === '/api/v10/guilds/333' && method === 'GET') return reply({ id: '333' });
     if (p === '/api/v10/guilds/333/members/search') return reply(u.searchParams.get('query') === 'Pritchart' ? [{ user: { id: PRITCHART, username: 'pritchart', global_name: 'Pritchart' } }] : []);
     if (p === '/api/v10/channels/222/messages' && method === 'POST') { botPosts.push(JSON.parse(String(init?.body || '{}'))); return reply({ id: 'msg1' }); }
     return reply({ message: 'Unknown' }, 404);
@@ -101,6 +103,12 @@ test('a wrong token says so in words, and nothing is asked in Discord', () => T(
   assert.match(bot!.problem, /Discord does not know that token/);
   assert.equal(m.st.askReady(m.st.settings()), false);
   appStatus = 200;
+  // In the server, but the B2B channel is private: it says how to let it in, not to invite it again.
+  channelSeen = false;
+  m.st.saveSettings({ discordBot: 'bot-token' });
+  assert.match((await m.ad.connectBot())!.problem, /^Thuso is in your server but cannot see the B2B channel \(it is private\)\. In Discord: the channel's settings → Permissions → Add members or roles → Thuso/);
+  assert.equal(m.st.askReady(m.st.settings()), false);
+  channelSeen = true;
 }));
 
 test('ticked in Discord: found from the token alone, written ahead, asked once at 10:00, read without signing in, and a signed tick is an OK', () => T(async () => {

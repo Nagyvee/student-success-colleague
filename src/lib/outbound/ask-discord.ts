@@ -71,6 +71,8 @@ export async function connectBot(tenantId = currentTenantId(), now = Date.now())
   // Kept now: Discord checks the address below by sending it a signed ping, and that needs the app's key.
   saveBot(bot, tenantId);
   bot.inServer = (await call(token, `/channels/${bot.channelId}`, { tenantId })).ok;
+  // In the server, but the channel is private: it has to be let in, not invited again.
+  const hidden = !bot.inServer && (await call(token, `/guilds/${bot.guildId}`, { tenantId })).ok;
   // The people who may tick: an ID as it is, a name found in the server.
   for (const raw of s.askWho.split(/[,;\n]+/).map((x) => x.trim().replace(/^@/, '')).filter(Boolean).slice(0, 10)) {
     const id = discordUserId(raw);
@@ -85,7 +87,8 @@ export async function connectBot(tenantId = currentTenantId(), now = Date.now())
   const ep = await call(token, '/applications/@me', { method: 'PATCH', body: { interactions_endpoint_url: endpointUrl(tenantId) }, tenantId });
   bot.endpoint = ep.ok;
   return done(
-    !bot.inServer ? `Add ${bot.name} to your server: open the invite link, choose the server, press Authorise, then save here again.`
+    hidden ? `${bot.name} is in your server but cannot see the B2B channel (it is private). In Discord: the channel's settings → Permissions → Add members or roles → ${bot.name}, allow View Channel, Send Messages and Embed Links. Then save here again.`
+      : !bot.inServer ? `Add ${bot.name} to your server: open the invite link, choose the server, press Authorise, then save here again.`
       : !bot.endpoint ? `Discord could not reach Thuso to send the ticks. In the Discord Developer Portal → your app → General Information, set the Interactions Endpoint URL to ${endpointUrl(tenantId)}, then save here again.`
         : bot.notFound.length ? `Not found in the server: ${bot.notFound.join(', ')}. Write their Discord username (or ID). Until then only the ones found may tick${bot.who.length ? '' : ', so nobody can'}.`
           : '',
