@@ -1,7 +1,7 @@
 import { currentTenantId } from '@/lib/auth/tenantContext';
 import { getAcademyContext } from '@/lib/auth/accounts';
 import { aiReady, ask, jsonOf } from './ask';
-import { postNote } from './discord';
+import { postCards, watchCards } from './discord';
 import { signAt, signsOf, seenIn } from './research';
 import { httpLink, ideals, isWeekday, log, room, runState, sastDay, sastHour, saveIdeals, saveRun, settings, told } from './store';
 import { ownerOf, type IdealCompany, type WatchItem } from './types';
@@ -37,7 +37,7 @@ export async function watchOne(x: IdealCompany, tenantId = currentTenantId(), no
   const since = new Date(sinceAt).toISOString().slice(0, 10);
   const a = await ask({
     system: `You keep an eye on one company for the sales team of ${getAcademyContext(tenantId).academyName}, a South African academy that trains people in technology. Short and factual. Today is ${new Date(now).toISOString().slice(0, 10)}.`,
-    prompt: `The company: ${x.name}${x.domain ? ` (${x.domain})` : ''}, in South Africa.\n\nSearch the web once for news, job adverts or announcements about this company itself, published since ${since}. The signs we look for:\n${signsOf(s).map((t, i) => `${i + 1}. ${t}`).join('\n')}\n\nList only what is about ${x.name} itself (not its industry, not another company with a similar name), published since ${since}, that shows one of the signs. Nothing else, however interesting. Nothing new is a fine answer.\nEnd with one JSON object in a code block: {"items": [{"text": "what happened, in one line, with when", "sign": the number of the sign, "url": "the page it is on", "date": "YYYY-MM-DD it was published"}]}`,
+    prompt: `The company: ${x.name}${x.domain ? ` (${x.domain})` : ''}, in South Africa.\n${s.services ? `What we sell: ${s.services}\n` : ''}\nSearch the web once for news, job adverts or announcements about this company itself, published since ${since}. The signs we look for:\n${signsOf(s).map((t, i) => `${i + 1}. ${t}`).join('\n')}\n\nList only what ${x.name} itself did or announced about its own business or its own people, published since ${since}, that shows one of the signs: hiring, a graduate, internship or learnership programme of its own, training its own staff, new systems or AI it brings into its own work, a restructuring, merger or closure that changes its people's roles, its B-BBEE certificate.\nLeave out: opinions, speeches, interviews, and events it hosted or spoke at; products, services, training or AI it sells or gives to others (customers, government, the public: that makes it a competitor of ours, not a client); investments in what it sells; results that change nothing for its people; news about its industry or about another company with a similar name. Nothing new is a fine answer.\nEnd with one JSON object in a code block: {"items": [{"text": "what happened, in one plain line, without the date", "sign": the number of the sign, "url": "the page it is on", "date": "YYYY-MM-DD it was published", "talk": "what our team could offer them because of it, in under ten words, from what we sell"}]}`,
     kind: 'watch', searches: 1, maxTokens: 1500,
   });
   const seen = new Set(x.watch?.seen || []);
@@ -47,11 +47,13 @@ export async function watchOne(x: IdealCompany, tenantId = currentTenantId(), no
     const url = httpLink(r?.url);
     const sign = signAt(s, r?.sign);
     const date = /^\d{4}-\d{2}-\d{2}$/.test(str(r?.date)) ? str(r?.date) : '';
-    const text = str(r?.text, 240);
+    // The date is shown once, from "date": not again at the start or end of the line.
+    const text = str(r?.text, 240).replace(/^\(?\d{1,2}\s+\w{3,9}\s+\d{4}\)?\s*[:-]\s*/, '').replace(/\s*\((?:[^()]*\b(?:19|20)\d{2}\b[^()]*)\)\s*\.?$/, '').trim();
+    const talk = str(r?.talk, 120);
     // Really in what the search found, new to us, and not older than the last look.
     if (!text || !sign || !url || !seenIn(a, url) || seen.has(url) || items.some((i) => i.url === url)) continue;
     if (date && Date.parse(date) < sinceAt - 7 * DAY) continue;
-    items.push({ text, sign, url, date, at: now });
+    items.push({ text, sign, url, date, at: now, ...(talk ? { talk } : {}) });
   }
   x.watch = { checkedAt: now, seen: [...seen, ...items.map((i) => i.url)].slice(-40), found: [...items, ...(x.watch?.found || [])].slice(0, 12) };
   saveIdeals(ideals(tenantId), tenantId);
@@ -98,9 +100,11 @@ export async function postWatch(tenantId = currentTenantId(), now = Date.now()):
   const fresh = watched(tenantId).flatMap((x) => (x.watch?.found || []).filter((i) => sastDay(i.at) === sastDay(now)).map((i) => ({ x, i })));
   if (!fresh.length) return 0;
   const by = new Map<string, typeof fresh>();
-  for (const f of fresh) { const o = ownerOf(f.x.note) || 'Not assigned'; by.set(o, [...(by.get(o) || []), f]); }
-  const parts = [...by].sort(([a], [b]) => Number(a === 'Not assigned') - Number(b === 'Not assigned') || a.localeCompare(b))
-    .map(([o, fs]) => `**${o}**\n${fs.slice(0, 10).map(({ x, i }) => `• **${x.name}**: ${i.text}${i.date ? ` (${i.date})` : ''}\n  <${i.url}>`).join('\n')}`);
-  await postNote(`🔭 **Something new about the team's companies** (${fresh.length}): a reason to get in touch now.\n${parts.join('\n')}`, tenantId);
+  // No owner in its note (the Dream 100): the people the B2B calls are with.
+  const none = settings(tenantId).callsWith.trim() || 'Not assigned';
+  for (const f of fresh) { const o = ownerOf(f.x.note) || none; by.set(o, [...(by.get(o) || []), f]); }
+  const groups = [...by].sort(([a], [b]) => Number(a === none) - Number(b === none) || a.localeCompare(b))
+    .map(([owner, fs]) => ({ owner, items: fs.map(({ x, i }) => ({ company: x.name, text: i.text, date: i.date, url: i.url, talk: i.talk })) }));
+  await postCards(`🔭 **Something new about the team's companies** (${fresh.length}): a reason to get in touch now, under whoever owns each one.`, watchCards(groups, tenantId), tenantId);
   return fresh.length;
 }

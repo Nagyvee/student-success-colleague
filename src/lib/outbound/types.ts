@@ -137,7 +137,7 @@ export interface Company {
 export interface IdealCompany { id: string; name: string; domain: string; sector: string; size: string; province: string; note: string; use: 'pattern' | 'research'; watch?: Watch }
 
 /** Something new about one of the team's companies: news, an advert or an announcement that shows a sign. */
-export interface WatchItem { text: string; sign: string; url: string; date: string; at: number }
+export interface WatchItem { text: string; sign: string; url: string; date: string; at: number; /** What our team could talk to them about because of it. */ talk?: string }
 /** The weekly look at one of the team's companies: when, which pages were already seen, and what was new. */
 export interface Watch { checkedAt: number; seen: string[]; found: WatchItem[] }
 

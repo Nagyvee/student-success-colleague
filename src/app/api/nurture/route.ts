@@ -134,6 +134,17 @@ function overview(manager: boolean, role: string) {
     enrolled: rows.filter((r) => /^(enrolled|registered|student)$/i.test(r.status)).length,
     optedOut: rows.filter((r) => r.optedOut).length,
     quiz: rows.filter((r) => r.fit).length,
+    // How far each lead got: everyone who reached a step, or went past it (so the steps always agree).
+    ...(() => {
+      const didApply = (r: (typeof rows)[number]) => /^(applied|enrolled|registered|student)$/i.test(r.status);
+      const engaged = (r: (typeof rows)[number]) => r.score >= 3 || Boolean(r.qualified) || didApply(r);
+      const opened = (r: (typeof rows)[number]) => r.opens > 0 || r.clicks > 0 || Boolean(r.lastClicked) || engaged(r);
+      const got = (r: (typeof rows)[number]) => r.sent > 0 || opened(r);
+      return {
+        reached: { got: rows.filter(got).length, opened: rows.filter(opened).length, engaged: rows.filter(engaged).length, qualified: rows.filter((r) => r.qualified || didApply(r)).length, applied: rows.filter(didApply).length },
+        notOpened: rows.filter((r) => got(r) && !opened(r) && !r.optedOut).length,
+      };
+    })(),
   };
   // What leads did: people, counted from each lead's own record (so the boxes, the funnel and the
   // Leads list always agree). Each action counts once per lead.

@@ -1,6 +1,6 @@
 import { currentTenantId } from '@/lib/auth/tenantContext';
 import { getAcademyContext } from '@/lib/auth/accounts';
-import { postNote } from './discord';
+import { callCards, postCards } from './discord';
 import { handleReply, stopFor } from './outreach';
 import { companies, isWeekday, log, runState, sastDay, sastHour, saveCompany, saveRun, settings } from './store';
 import { peopleOf, type CallOutcome, type Company, type OutboundSettings } from './types';
@@ -106,10 +106,15 @@ export async function postCalls(tenantId = currentTenantId(), now = Date.now()):
   run.callPostedDay = sastDay(now);
   saveRun(tenantId);
   if (!due.length) return 0;
-  const lines = due.slice(0, 15).map((c) => {
-    const b = callBrief(c, tenantId);
-    return `• **${c.name}** · ${c.contact.phone} · ${b.lines[0].replace(/^Ask for: /, '')}\n  ${b.lines.slice(1, 3).join(' · ')}`;
+  const rows = due.slice(0, 40).map((c) => {
+    const first = c.thread.find((m) => m.kind === 'first' && m.status === 'sent');
+    const sign = c.facts.find((f) => f.sign) || c.facts[0];
+    return {
+      name: c.name, phone: c.contact.phone,
+      who: c.contact.name ? [c.contact.name, c.contact.role].filter(Boolean).join(', ') : 'whoever looks after training or HR',
+      emailed: `emailed ${day(c.contactedAt || now)}${first ? `: "${first.subject}"` : ''}`, why: sign?.text || '',
+    };
   });
-  await postNote(`📞 **${due.length} compan${due.length === 1 ? 'y' : 'ies'} to call today**: no answer to our email after ${s.callAfterDays} working days.${s.callsWith ? ` For ${s.callsWith}.` : ''} Say what came of each call on the B2B page.\n${lines.join('\n')}${due.length > 15 ? `\n…and ${due.length - 15} more on the page.` : ''}`, tenantId);
+  await postCards(`📞 **${due.length} compan${due.length === 1 ? 'y' : 'ies'} to call today**: no answer to our email after ${s.callAfterDays} working days.${s.callsWith ? ` For ${s.callsWith}.` : ''}${due.length > 40 ? ` The first 40 are here; the rest are on the page.` : ''}`, callCards(rows, tenantId), tenantId);
   return due.length;
 }

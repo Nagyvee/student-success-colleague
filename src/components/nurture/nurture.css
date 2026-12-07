@@ -44,7 +44,8 @@
 .nu-fstep.t-warm i em { background:#eab308; opacity:.85; }
 .nu-fstep.t-hot i em { background:var(--mel-orange, #ff7300); opacity:1; }
 .nu-fstep.t-good i em { background:var(--good); opacity:.85; }
-.nu-fstep span { font-size:11.5px; font-weight:700; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; }
+.nu-fstep span { font-size:11.5px; font-weight:700; color:var(--muted); text-align:center; line-height:1.25; max-width:100%; overflow-wrap:anywhere; min-height:2.5em; }
+.nu-fstep small { font-size:11px; font-weight:700; color:var(--ink-2); padding:1px 6px; border-radius:999px; background:var(--surface-sunken); border:1px solid var(--line); }
 .nu-cost-big { display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; }
 .nu-cost-big b { font-size:32px; font-weight:800; letter-spacing:-.03em; color:var(--good-ink); }
 .nu-cost-big span { font-size:12.5px; color:var(--muted); font-weight:600; }

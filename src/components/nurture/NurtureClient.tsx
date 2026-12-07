@@ -109,10 +109,16 @@ function Kpis({ data }: { data: Overview }) {
   const s = data.stats;
   const sends = s.librarySends + s.aiSends;
   const free = pct(s.librarySends, sends);
-  // The same stages and numbers as the Leads tab and the office's Leads drawer (each lead in one stage).
-  const steps: { label: string; n: number; tone?: string }[] = [
-    { label: 'Leads', n: f.total }, { label: 'Got a message', n: f.contacted }, { label: 'Warming up', n: f.warm, tone: 'warm' },
-    { label: 'Hot', n: f.hot, tone: 'hot' }, { label: 'Qualified', n: f.qualified ?? 0, tone: 'good' }, { label: 'Applied', n: f.applied + f.enrolled, tone: 'good' },
+  // How far leads got: each step counts everyone who reached it or went past it, with its share of the step before.
+  // (A lead at 8 points is qualified at once, so "hot" is a moment, not a step: it is in the Leads tab.)
+  const r = f.reached;
+  const steps: { label: string; n: number; tone?: string; hint: string }[] = r ? [
+    { label: 'Leads', n: f.total, hint: 'Everyone on the list' }, { label: 'Got a message', n: r.got, hint: 'Thuso has sent them at least one email or WhatsApp' },
+    { label: 'Opened', n: r.opened, hint: 'Opened or clicked something we sent' }, { label: '3+ points', n: r.engaged, tone: 'warm', hint: 'Warming up or more: clicked, took the quiz, watched their video, replied' },
+    { label: 'Qualified', n: r.qualified, tone: 'good', hint: 'Said yes, asked for a call, or reached 8 points: handed to the sales team' }, { label: 'Applied', n: r.applied, tone: 'good', hint: 'Reached the registration stage in the dialer, or enrolled' },
+  ] : [
+    { label: 'Leads', n: f.total, hint: '' }, { label: 'Got a message', n: f.contacted, hint: '' }, { label: 'Warming up', n: f.warm, tone: 'warm', hint: '' },
+    { label: 'Qualified', n: f.qualified ?? 0, tone: 'good', hint: '' }, { label: 'Applied', n: f.applied + f.enrolled, tone: 'good', hint: '' },
   ];
   const did = data.did || { opened: s.opens, clicked: s.clicks, quiz: s.quizzes, video: s.videoViews, replied: 0 };
   const max = Math.max(1, f.total);
@@ -121,15 +127,19 @@ function Kpis({ data }: { data: Overview }) {
       <div className="nu-kpi nu-funnel">
         <h3><Icon name="target" size={14} /> The funnel</h3>
         <div className="nu-funnel-steps">
-          {steps.map((x) => (
-            <div key={x.label} className={`nu-fstep${x.tone ? ` t-${x.tone}` : ''}`}>
+          {steps.map((x, i) => (
+            <div key={x.label} className={`nu-fstep${x.tone ? ` t-${x.tone}` : ''}`} title={x.hint}>
               <b>{x.n}</b>
               <i><em style={{ height: `${Math.max(4, (x.n / max) * 100)}%` }} /></i>
               <span>{x.label}</span>
+              {i > 0 && <small>{pct(x.n, steps[i - 1].n)}%</small>}
             </div>
           ))}
         </div>
-        <p className="nu-kpi-foot">{f.cold} not opened anything yet · {f.optedOut} unsubscribed</p>
+        <p className="nu-kpi-foot">
+          {f.notOpened !== undefined ? `${f.notOpened} got messages and opened none yet` : `${f.cold} under 3 points`} · {f.optedOut} unsubscribed.
+          {' '}Opens include automatic ones by some mail apps, so clicks, the quiz and replies are the surer signs.
+        </p>
       </div>
       <div className="nu-kpi nu-cost">
         <h3><Icon name="coins" size={14} /> What AI costs here</h3>

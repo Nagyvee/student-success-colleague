@@ -13,8 +13,9 @@ function Watching({ data }: { data: Overview }) {
   const w = data.watch;
   if (!w.total) return null;
   const by = new Map<string, typeof w.fresh>();
-  for (const f of w.fresh) { const o = f.owner || 'Not assigned'; by.set(o, [...(by.get(o) || []), f]); }
-  const groups = [...by].sort(([a], [b]) => Number(a === 'Not assigned') - Number(b === 'Not assigned') || a.localeCompare(b));
+  const none = data.settings.callsWith.trim() || 'Not assigned';
+  for (const f of w.fresh) { const o = f.owner || none; by.set(o, [...(by.get(o) || []), f]); }
+  const groups = [...by].sort(([a], [b]) => Number(a === none) - Number(b === none) || a.localeCompare(b));
   return (
     <section className="pg-card">
       <div className="pg-card-h">

@@ -93,6 +93,7 @@ export default function OfficeApp() {
   const { state } = useOfficeStream();
   const { data: building, refresh: refreshBuilding } = useBuildingData(10_000);
   const [drawer, setDrawer] = useState<SideTab | null>(null);
+  const [inboxSeenAt, setInboxSeenAt] = useState(0);
   const [openId, setOpenId] = useState<string | null>(null);
   const [openMail, setOpenMail] = useState<string | null>(null);
   const [stage, setStage] = useState(false);
@@ -274,17 +275,37 @@ export default function OfficeApp() {
     null;
 
   const seen = useRef<Record<string, number>>({});
+  // The Inbox number: what came in since you last opened it (kept in this browser), and what waits for your approval.
+  // (The Inbox keeps the latest 60 emails, so counting all of them always said 60.)
+  const newestMail = Math.max(0, ...(viewState?.inbox || []).map((m) => m.ts || 0));
+  useEffect(() => {
+    if (!newestMail) return;
+    try {
+      const was = Number(localStorage.getItem('thuso.inboxSeenAt')) || 0;
+      if (!was) localStorage.setItem('thuso.inboxSeenAt', String(newestMail));
+      setInboxSeenAt(was || newestMail);
+    } catch { setInboxSeenAt(newestMail); }
+  }, [newestMail]);
+  useEffect(() => {
+    if (drawer !== 'inbox' || !newestMail) return;
+    try { localStorage.setItem('thuso.inboxSeenAt', String(newestMail)); } catch { /* this browser keeps nothing */ }
+    setInboxSeenAt(newestMail);
+  }, [drawer, newestMail]);
+  const pendingApprovals = viewState?.pendingOutreach?.filter((p) => p.status === 'pending').length || 0;
+  const newMail = inboxSeenAt ? (viewState?.inbox || []).filter((m) => (m.ts || 0) > inboxSeenAt).length : 0;
   const counts: Record<SideTab, number> = {
     plan: activeTask?.plan ? activeTask.plan.steps.filter((s) => s.status === 'done').length : 0,
     feed: viewState?.feed.length || 0,
     deliverables: viewState?.deliverables.length || 0,
-    inbox:
-      (viewState?.inbox.length || 0) +
-      (viewState?.pendingOutreach?.filter((p) => p.status === 'pending').length || 0),
-    learners: viewState?.learners.filter((l) => l.status !== 'on_track').length || 0,
+    inbox: newMail + pendingApprovals,
+    // Learners who need someone now: at risk, or with a person already stepping in (not the ones who recovered).
+    learners: viewState?.learners.filter((l) => l.status === 'at_risk' || l.status === 'intervention').length || 0,
     leads: 0,
     fees: 0,
   };
+  const badgeTitle = (t: SideTab, label: string) => (t === 'inbox'
+    ? `${label}: ${newMail} new since you last looked${pendingApprovals ? `, ${pendingApprovals} waiting for your approval` : ''}`
+    : t === 'learners' ? `${label}: ${counts.learners} at risk or with a person stepping in` : label);
   if (drawer) seen.current[drawer] = counts[drawer];
   const badge = (t: SideTab) => {
     if (t === 'plan') return activeTask?.plan ? `${counts.plan}/${activeTask.plan.steps.length}` : null;
@@ -319,8 +340,8 @@ export default function OfficeApp() {
           key={t.id}
           type="button"
           role="tab"
-          title={t.label}
-          aria-label={t.label}
+          title={badgeTitle(t.id, t.label)}
+          aria-label={badgeTitle(t.id, t.label)}
           aria-selected={drawer === t.id}
           className={`cmd-btn${drawer === t.id ? ' is-open' : ''}${fresh(t.id) ? ' is-fresh' : ''}`}
           onClick={() => setDrawer((d) => (d === t.id ? null : t.id))}

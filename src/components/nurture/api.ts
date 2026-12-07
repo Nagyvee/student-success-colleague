@@ -27,7 +27,13 @@ export interface Overview {
   /** What is broken now, the most important first. */
   problems?: { what: string; why: string; fix: string; critical: boolean; since: number }[];
   stats: NurtureStats;
-  funnel: { total: number; contacted: number; cold: number; warm: number; hot: number; qualified: number; applied: number; enrolled: number; optedOut: number; quiz: number };
+  funnel: {
+    total: number; contacted: number; cold: number; warm: number; hot: number; qualified: number; applied: number; enrolled: number; optedOut: number; quiz: number;
+    /** Everyone who reached each step or went past it. */
+    reached?: { got: number; opened: number; engaged: number; qualified: number; applied: number };
+    /** Got messages, opened none yet. */
+    notOpened?: number;
+  };
   /** People who did each thing (from the leads' own records). */
   did?: { opened: number; clicked: number; quiz: number; video: number; replied: number };
   programmes: string[];

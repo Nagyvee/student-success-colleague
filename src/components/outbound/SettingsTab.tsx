@@ -28,6 +28,12 @@ export default function SettingsTab({ data, act }: { data: Overview; act: Act })
   useEffect(() => { if (!dirty) setF(data.settings); }, [data.settings, dirty]);
   const set = <K extends keyof OutboundSettings>(k: K, v: OutboundSettings[K]) => { setF((x) => ({ ...x, [k]: v })); setDirty(true); };
   const text = (k: keyof OutboundSettings) => ({ value: String(f[k] ?? ''), onChange: (e: { target: { value: string } }) => set(k, e.target.value as never) });
+  // A box as tall as what is in it (up to about 16 lines), so long text is read without scrolling inside a small box.
+  const area = (k: keyof OutboundSettings, min = 3) => {
+    const v = String(f[k] ?? '');
+    const lines = v.split(/\n/).reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 105)), 0);
+    return { ...text(k), rows: Math.min(16, Math.max(min, lines + 1)) };
+  };
   const num = (k: keyof OutboundSettings) => ({ type: 'number', value: String(f[k] ?? ''), onChange: (e: { target: { value: string } }) => set(k, (e.target.value === '' ? '' : Number(e.target.value)) as never) });
   const run = async (key: string, body: Record<string, unknown>) => { setBusy(key); const ok = await act(body); setBusy(''); return ok; };
   const save = async (extra: Partial<OutboundSettings> = {}) => { await run('save', { action: 'saveSettings', settings: { ...f, ...extra } }); setDirty(false); };
@@ -61,16 +67,16 @@ export default function SettingsTab({ data, act }: { data: Overview; act: Act })
       </div>
       <Card icon="target" title="What we look for" sub="Thuso reads this before every search. Nothing is searched until what we sell, and what an ideal company looks like, are filled in.">
         <div className="nu-form">
-          <label className="field is-full"><span>What we sell (one per line, the most important first)</span><textarea {...text('services')} placeholder={'Learnerships: we train your people or new juniors in software, data or cybersecurity\nTeam training for the people you have'} /></label>
-          <label className="field is-full"><span>About us, in facts it may use</span><textarea {...text('about')} placeholder="Who we are, how we train, accreditation, clients we may name" /></label>
-          <label className="field is-full"><span>Our ideal company, in your words</span><textarea {...text('ideal')} placeholder="Growing, employs juniors in numbers, struggles to find tech skills…" /></label>
-          <label className="field is-full"><span>What our ideal companies have in common {f.profile ? '' : '(learnt on the Ideal companies tab)'}</span><textarea {...text('profile')} /></label>
-          <label className="field is-full"><span>What may show they need us now (one per line)</span><textarea {...text('signals')} placeholder={'Announces an AI strategy\nAdvertises learnerships or junior technical roles'} /></label>
+          <label className="field is-full"><span>What we sell (one per line, the most important first)</span><textarea {...area('services')} placeholder={'Learnerships: we train your people or new juniors in software, data or cybersecurity\nTeam training for the people you have'} /></label>
+          <label className="field is-full"><span>About us, in facts it may use</span><textarea {...area('about')} placeholder="Who we are, how we train, accreditation, clients we may name" /></label>
+          <label className="field is-full"><span>Our ideal company, in your words</span><textarea {...area('ideal')} placeholder="Growing, employs juniors in numbers, struggles to find tech skills…" /></label>
+          <label className="field is-full"><span>What our ideal companies have in common {f.profile ? '' : '(learnt on the Ideal companies tab)'}</span><textarea {...area('profile')} /></label>
+          <label className="field is-full"><span>What may show they need us now (one per line)</span><textarea {...area('signals')} placeholder={'Announces an AI strategy\nAdvertises learnerships or junior technical roles'} /></label>
           <label className="field"><span>Sectors</span><input {...text('sectors')} placeholder="Logistics, Retail, Financial services" /></label>
           <label className="field"><span>Places</span><input {...text('provinces')} placeholder="Gauteng, KwaZulu-Natal" /></label>
           <label className="field"><span>Smallest (people)</span><input {...num('sizeMin')} min={1} /></label>
           <label className="field"><span>Largest (people)</span><input {...num('sizeMax')} min={2} /></label>
-          <label className="field is-full"><span>Never contact (names or websites, one per line: clients, companies the team is talking to)</span><textarea {...text('avoid')} placeholder={'acme.co.za\nBeta Retail'} /></label>
+          <label className="field is-full"><span>Never contact (names or websites, one per line: clients, companies the team is talking to)</span><textarea {...area('avoid')} placeholder={'acme.co.za\nBeta Retail'} /></label>
         </div>
       </Card>
 
@@ -96,8 +102,8 @@ export default function SettingsTab({ data, act }: { data: Overview; act: Act })
 
       <Card icon="chat" title="How we speak" sub="The AI follows this in every email. An email with words from the second list is never sent until a person changes it.">
         <div className="nu-form">
-          <label className="field is-full"><span>How we speak, and to whom about what</span><textarea {...text('rules')} rows={7} placeholder="To a head of learning: completion and reporting first…" /></label>
-          <label className="field is-full"><span>Never say (one per line; &quot;92% only with reported&quot; means never 92% without the word reported)</span><textarea {...text('never')} rows={5} placeholder={'guarantee\n92% only with reported'} /></label>
+          <label className="field is-full"><span>How we speak, and to whom about what</span><textarea {...area('rules', 7)} placeholder="To a head of learning: completion and reporting first…" /></label>
+          <label className="field is-full"><span>Never say (one per line; &quot;92% only with reported&quot; means never 92% without the word reported)</span><textarea {...area('never', 5)} placeholder={'guarantee\n92% only with reported'} /></label>
         </div>
       </Card>
 

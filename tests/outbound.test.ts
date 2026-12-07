@@ -798,7 +798,8 @@ test('no answer to our email: after three working days a person calls, with the 
 
   // Each weekday morning, once, in the B2B channel.
   assert.equal(await calls.postCalls('default', NOW + 5 * DAY), 1);
-  assert.match(String(posts.at(-1)!.content), /^📞 \*\*1 company to call today\*\*: no answer to our email after 3 working days\. For Thabile\.[\s\S]*\*\*Fast Freight\*\* · 031 555 1234 · Sipho Khumalo \(HR\)/);
+  assert.match(String(posts.at(-1)!.content), /^📞 \*\*1 company to call today\*\*: no answer to our email after 3 working days\. For Thabile\./);
+  assert.equal(posts.at(-1)!.embeds![0].description, '**Fast Freight** · 031 555 1234\nAsk for Sipho Khumalo, HR · emailed Wednesday 25 November: "A report for your Durban depot"\n_Why them:_ They opened a depot in Durban in October');
   assert.equal(await calls.postCalls('default', NOW + 5 * DAY + H), 0);
 
   // No answer: again in two working days, three times at most.
@@ -853,8 +854,17 @@ test('the team\'s companies, once a week: only what is new, about them, really i
   // The B2B channel, from 16:00, once a day, under whoever owns it.
   assert.equal(await w.postWatch('default', NOW + 2 * H), 0, 'not before 16:00');
   assert.equal(await w.postWatch('default', NOW + 7 * H), 1);
-  assert.match(String(posts.at(-1)!.content), /^🔭 \*\*Something new about the team's companies\*\* \(1\)[\s\S]*\*\*Nkosi\*\*\n• \*\*Hollard Group\*\*: Hollard announced an AI skills programme/);
+  assert.match(String(posts.at(-1)!.content), /^🔭 \*\*Something new about the team's companies\*\* \(1\)/);
+  assert.equal(posts.at(-1)!.embeds![0].title, 'Nkosi');
+  assert.equal(posts.at(-1)!.embeds![0].description, '**Hollard Group** · 20 Nov\nHollard announced an AI skills programme for 300 staff\n[Read it](https://news.example/hollard-ai)', 'the date once, and the whole link');
+  assert.match(String(asked[0].messages[0].content), /Leave out: opinions, speeches[\s\S]*training or AI it sells or gives to others/);
   assert.equal(await w.postWatch('default', NOW + 8 * H), 0);
+  // A long day is split into cards and messages: never cut, every link whole.
+  const many = Array.from({ length: 30 }, (_, n) => ({ company: `Company ${n}`, text: `${'Something happened that matters. '.repeat(6)}${n}`, date: '2026-11-20', url: `https://news.example/a-long-address/${n}(x)`, talk: 'a learnership' }));
+  const cards = (await import('../src/lib/outbound/discord')).watchCards([{ owner: 'Olive', items: many }]);
+  assert.ok(cards.length > 1 && cards.every((c) => String(c.description).length <= 3600));
+  const all = cards.map((c) => String(c.description)).join('\n\n');
+  for (let n = 0; n < 30; n++) assert.ok(all.includes(`[Read it](https://news.example/a-long-address/${n}%28x%29)`), `link ${n} whole`);
   // A week later, the same page is not new; and only since the last look.
   assert.deepEqual(await w.watchOne(w.watched()[0], 'default', NOW + 7 * DAY), []);
   assert.match(String(asked.at(-1)!.messages[0].content), /published since 2026-11-22/, 'from a little before the last look');
