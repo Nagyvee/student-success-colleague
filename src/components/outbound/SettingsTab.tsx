@@ -165,7 +165,7 @@ export default function SettingsTab({ data, act }: { data: Overview; act: Act })
           <summary>How to connect Calendly (two minutes, once)</summary>
           <ol>
             <li>Best: give B2B calls their own event type in Calendly (for example &quot;B2B call, 25 minutes&quot;) and put its link in Booking link (The outreach mailbox, below). Thuso then reads only that event type&apos;s calls; your other bookings are never opened.</li>
-            <li>In Calendly: Integrations &amp; apps → API and webhooks → Personal access tokens → Generate new token. Name it Thuso, copy it, paste it above and press Save.</li>
+            <li>In Calendly: Integrations &amp; apps → API and webhooks → Personal access tokens → Generate new token. Name it Thuso. Under Token scopes tick only three: in Scheduling, event_types:read and scheduled_events:read; in User management, users:read. Nothing else. Copy the token, paste it above and press Save.</li>
             <li>The booking link in Thuso&apos;s emails says which company it went to, so a call booked from it is theirs whoever books it. Calls booked another way count when the person is from a company we wrote to.</li>
           </ol>
         </details>

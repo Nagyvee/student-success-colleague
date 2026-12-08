@@ -35,8 +35,12 @@ export function trackedLink(link: string, companyId: string): string {
   return u.toString();
 }
 
+/** The only scopes Thuso needs: all three only read. */
+export const SCOPES = 'users:read, event_types:read and scheduled_events:read';
+const noScope = (what: string) => `The Calendly token may not ${what}: make a new one with only ${SCOPES} ticked (Calendly → Integrations & apps → API and webhooks)`;
+
 type Row = Record<string, unknown>;
-const rows = (j: Row | null): Row[] => (Array.isArray(j?.collection) ? (j!.collection as Row[]) : []);
+const rows =(j: Row | null): Row[] => (Array.isArray(j?.collection) ? (j!.collection as Row[]) : []);
 const str = (v: unknown, max = 300) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
 /** The calls of the coming three months (and yesterday's), with who booked each and the company our link named. */
@@ -44,11 +48,15 @@ export async function readCalendly(token: string, bookingLink: string, now = Dat
   const get = (url: string) => calendlyWeb.get(url, token);
   const me = await get(`${API}/users/me`);
   const user = str((me.json?.resource as Row | undefined)?.uri, 200);
-  if (me.status === 401 || me.status === 403) return { events: [], problem: 'Calendly does not accept that token: make a new one (Calendly → Integrations & apps → API and webhooks)', scope: '' };
+  if (me.status === 401) return { events: [], problem: `Calendly does not accept that token: make a new one with ${SCOPES} ticked (Calendly → Integrations & apps → API and webhooks)`, scope: '' };
+  if (me.status === 403) return { events: [], problem: noScope('read who you are (users:read)'), scope: '' };
   if (!me.ok || !user) return { events: [], problem: `Calendly could not be reached (it said ${me.status || 'nothing'})`, scope: '' };
 
   // The booking link's own event type: only its calls are opened.
-  const types = rows((await get(`${API}/event_types?user=${encodeURIComponent(user)}&count=100`)).json);
+  const t = await get(`${API}/event_types?user=${encodeURIComponent(user)}&count=100`);
+  // Without it every call would be looked at: stop instead.
+  if (t.status === 401 || t.status === 403) return { events: [], problem: noScope('see your event types (event_types:read), so it cannot keep to the B2B ones'), scope: '' };
+  const types = rows(t.json);
   const type = types.find((t) => same(t.scheduling_url) === same(bookingLink));
   const scope = type ? `Only the "${str(type.name, 80)}" calls (the booking link's event type) are read` : 'The booking link is not one event type, so every Calendly call is looked at, and only those with companies we wrote to are kept';
 
@@ -56,6 +64,7 @@ export async function readCalendly(token: string, bookingLink: string, now = Dat
   let url = `${API}/scheduled_events?user=${encodeURIComponent(user)}&min_start_time=${new Date(now - DAY).toISOString()}&max_start_time=${new Date(now + 92 * DAY).toISOString()}&count=100&sort=start_time:asc`;
   for (let page = 0; url && page < 5; page++) {
     const r = await get(url);
+    if (r.status === 401 || r.status === 403) return { events: [], problem: noScope('read your calls (scheduled_events:read)'), scope };
     if (!r.ok) return { events, problem: `Calendly's calls could not be read (it said ${r.status || 'nothing'})`, scope };
     for (const ev of rows(r.json)) {
       if (type && ev.event_type !== type.uri) continue;

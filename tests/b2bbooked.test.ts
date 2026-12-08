@@ -229,8 +229,10 @@ test('Calendly: only the booking link\'s event type is opened, our link names th
   (await import('../src/lib/outbound/calendly')).calendlyWeb.get = async (url: string, token: string) => {
     opened.push(url);
     const ok = (json: unknown) => ({ ok: true, status: 200, json: json as Record<string, unknown> });
-    if (token !== 'cal-token') return { ok: false, status: 401, json: { title: 'Unauthenticated' } };
+    if (token !== 'cal-token' && token !== 'no-types') return { ok: false, status: 401, json: { title: 'Unauthenticated' } };
     if (url === `${API}/users/me`) return ok({ resource: { uri: `${API}/users/U1` } });
+    // A token made without event_types:read.
+    if (token === 'no-types') return { ok: false, status: 403, json: { title: 'Permission Denied' } };
     if (url.startsWith(`${API}/event_types?`)) return ok({ collection: [{ uri: `${API}/event_types/B2B`, name: 'B2B call', scheduling_url: 'https://calendly.com/melsoft/b2b-call' }, { uri: `${API}/event_types/STU`, name: 'Student consultation', scheduling_url: 'https://calendly.com/melsoft/students' }] });
     if (url.startsWith(`${API}/scheduled_events?`)) {
       const ev = (x: typeof first, type = 'B2B') => ({ ...x, name: type === 'B2B' ? 'B2B call' : 'Student consultation', event_type: `${API}/event_types/${type}`, event_memberships: [{ user_email: 'nkosi@melsoft.example' }] });
@@ -243,7 +245,14 @@ test('Calendly: only the booking link\'s event type is opened, our link names th
   m.st.saveSettings({ calendars: '', calendlyToken: 'wrong', bookingLink: 'https://calendly.com/melsoft/b2b-call' });
   assert.equal(m.st.publicSettings().calendlyToken, '••••rong', 'never shown again');
   assert.equal(await m.cal.checkCalendars('default', NOW), 0);
-  assert.match(m.st.runState().calendar!.problem, /^Calendly does not accept that token/);
+  assert.match(m.st.runState().calendar!.problem, /^Calendly does not accept that token: make a new one with users:read, event_types:read and scheduled_events:read ticked/);
+
+  // Missing a scope: it says which, and never falls back to reading every call.
+  opened.length = 0;
+  m.st.saveSettings({ calendlyToken: 'no-types' });
+  assert.equal(await m.cal.checkCalendars('default', NOW), 0);
+  assert.match(m.st.runState().calendar!.problem, /may not see your event types \(event_types:read\), so it cannot keep to the B2B ones/);
+  assert.ok(!opened.some((u) => u.includes('/scheduled_events')), 'no calls read without the event type');
 
   m.st.saveSettings({ calendlyToken: 'cal-token' });
   assert.equal(await m.cal.checkCalendars('default', NOW), 1);
