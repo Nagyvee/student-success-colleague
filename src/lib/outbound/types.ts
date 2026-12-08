@@ -78,6 +78,10 @@ export interface Message {
   /** Magnets this message hands over. */
   magnets?: string[];
   by?: string;
+  /** Thuso's plain backup, written when the AI could not write this one: why. '' once a person has read it in Thuso. */
+  backup?: string;
+  /** How many times the AI was asked to write this first email. */
+  tries?: number;
 }
 
 /** What a company told us, read from its replies. */

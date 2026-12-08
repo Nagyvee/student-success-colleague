@@ -56,10 +56,11 @@ export function readStop(token: string): { tenantId: string; id: string } | null
 
 /* ── The research, to read without signing in ─────────────────────────────── */
 
-const VIEW_DAYS = 30;
+/** Kept in Discord for later: a year. */
+const VIEW_DAYS = 365;
 const signView = (body: string) => createHmac('sha256', derivedKey('b2b-view')).update(body).digest('base64url').slice(0, 24);
 
-/** A link to one company's research and first email that works without signing in, for 30 days (for the team's Discord). */
+/** A link to one company's research and first email that works without signing in, for a year (for the team's Discord). */
 export function viewUrl(c: Company, tenantId = currentTenantId(), now = Date.now()): string {
   const body = Buffer.from(`${tenantId}|${c.id}|${Math.floor(now / 86_400_000) + VIEW_DAYS}`).toString('base64url');
   return `${publicUrl(tenantId).replace(/\/$/, '')}/b2b/c/${body}.${signView(body)}`;
@@ -156,6 +157,7 @@ export async function writeFirst(c: Company): Promise<Message> {
   const name = offer?.name || 'a short guide';
   let subject = '', text = '';
   let wrong: string[] = [];
+  let failed = '';
   // An inbox anyone may read: whoever opens it is asked to pass it on, so nobody has to look for the right person.
   const general = generalAddress(c.contact.email);
   const who = c.contact.name ? `${c.contact.name}${c.contact.role ? ` (${c.contact.role})` : ''}` : 'whoever looks after training or HR';
@@ -174,8 +176,9 @@ export async function writeFirst(c: Company): Promise<Message> {
       const stiff = stiffWords(text);
       wrong = [...draftProblems(subject, text, 'first'), ...(stiff.length ? [`stiff words (${stiff.join(', ')})`] : []), ...(longList(text) ? ['a long list in one sentence (name one or two things)'] : []), ...(passedOn(text) ? [] : ['no line asking them to pass it on'])];
       if (!wrong.length) break;
+      failed = text ? '' : 'the AI gave no email';
     } catch (e) {
-      log('system', 'error', `The first email to ${c.name} could not be written by the AI: ${safeReason((e as Error).message)}`);
+      failed = `the AI could not be reached (${safeReason((e as Error).message)})`;
       break;
     }
   }
@@ -191,13 +194,26 @@ export async function writeFirst(c: Company): Promise<Message> {
       text = [...p, parts.join(' ')].join('\n\n');
     }
   }
-  if (!text || draftProblems(subject, text, 'first').length) {
-    // A plain one a person can work from.
-    subject = `${name} for ${c.name}`.slice(0, 88);
-    text = `${hello(c, true)}\n\n${c.facts[0] ? `I read that ${c.facts[0].text.replace(/\.$/, '').replace(/^[A-Z](?=[a-z])/, (x) => x.toLowerCase())}.` : `I came across ${c.name}.`} We train teams in ${c.service || 'practical technology skills'}, and it made me think of you.\n\nWe have put together ${name.replace(/^The /, 'the ')}${offer?.about ? `: ${offer.about.replace(/\.$/, '')}` : ''}.${general ? ` If this is not yours, could you pass it to ${who}?` : ''} May I send it to you?`;
+  const problems = text ? draftProblems(subject, text, 'first') : [];
+  if (!text || problems.length) {
+    // A plain one a person can work from. It is never sent on a tick in Discord, and the AI is asked again later.
+    const backup = failed || (problems.length ? `the AI's email had ${problems.join(', ')}` : 'the AI gave no email');
+    const about = (offer?.about || '').split(/(?<=\.)\s+/)[0].replace(/\.$/, '');
+    subject = `${name} for ${shortName(c.name)}`.slice(0, 88);
+    text = `${hello(c, true)}\n\nI was reading about ${shortName(c.name)}${c.city ? ` in ${c.city}` : ''}. I'm with ${getAcademyContext().academyName}, and we train companies' people in practical technology skills.\n\nWe have put together ${name.replace(/^The /, 'the ')}${about ? `: ${about.charAt(0).toLowerCase()}${about.slice(1)}` : ''}.${general ? ` If this is not yours, could you pass it to ${who}?` : ''} May I send it to you?`;
+    log('system', 'error', `B2B: the first email to ${c.name} is Thuso's plain backup, because ${backup}. Thuso asks the AI again later; until then it is not asked about in Discord.`);
+    return newMessage({ kind: 'first', subject, text, backup, error: `Thuso's plain backup, not written for them: ${backup}. Thuso asks the AI again by itself; or change it here.` });
   }
   return newMessage({ kind: 'first', subject, text });
 }
+
+/** Thuso's plain first email (from before it was marked as one, too), not yet read by a person in Thuso. */
+const OLD_BACKUP = / and it made me think of you\.\n\nWe have put together /;
+export const isBackup = (m: Pick<Message, 'kind' | 'text' | 'backup'>): boolean => m.kind === 'first' && (m.backup !== undefined ? Boolean(m.backup) : OLD_BACKUP.test(m.text));
+
+/** The AI is asked again for a backup: an hour after it was written, then later each time, four times in all. */
+export const MAX_TRIES = 4;
+export const retryDue = (m: Message, now = Date.now()): boolean => (m.status === 'draft' || m.status === 'ready') && isBackup(m) && (m.tries || 1) < MAX_TRIES && now - m.at >= (m.tries || 1) * 3_600_000;
 
 /* ── What goes out ────────────────────────────────────────────────────────── */
 
@@ -295,9 +311,11 @@ export async function pumpSend(tenantId = currentTenantId(), now = Date.now()): 
   try {
     const s = settings(tenantId);
     const due = companies(tenantId).flatMap((c) => c.thread.filter((m) => m.who === 'us' && m.status === 'ready').map((m) => ({ c, m })));
-    // One that may not go waits for a person, and never holds up the next one.
-    const held = due.find((x) => notFit(x.c, x.m, tenantId, now));
-    if (held) { held.m.status = 'draft'; held.m.error = `Not sent: ${notFit(held.c, held.m, tenantId, now)}.`; saveCompany(held.c); return 0; }
+    // One that may not go waits for a person, and never holds up the next one. Thuso's plain backup goes only once
+    // a person has read it in Thuso (a tick in Discord is not enough): until then the AI is asked again.
+    const why = (x: { c: Company; m: Message }) => notFit(x.c, x.m, tenantId, now) || (isBackup(x.m) ? "it is Thuso's plain backup, not written for them; Thuso asks the AI again" : '');
+    const held = due.find((x) => why(x));
+    if (held) { held.m.status = 'draft'; held.m.error = `Not sent: ${why(held)}.`; saveCompany(held.c); return 0; }
     const answer = due.filter((x) => x.m.kind !== 'first').sort((a, b) => a.m.at - b.m.at)[0];
     if (answer) return (await sendMessage(answer.c, answer.m, tenantId, now)).ok ? 1 : 0;
     const today = run.sentDay === sastDay(now) ? run.sentToday : 0;
@@ -323,10 +341,14 @@ export function approve(c: Company, by: string): Company {
 export async function draftFirst(c: Company, again = false): Promise<Company> {
   if (c.stage !== 'approved' || mayNotWrite(c, 'first')) return c;
   if (c.thread.some((m) => m.kind === 'first' && m.status !== 'failed') && !again) return c;
+  const before = c.thread.find((x) => x.kind === 'first' && (x.status === 'draft' || x.status === 'ready'));
+  const was = before ? `${before.subject}\n${before.text}` : '';
   const m = await writeFirst(c);
-  // It may have been rejected, or stopped, while the email was being written.
+  // It may have been rejected, or stopped, while the email was being written; or a person changed the one there.
   if (c.stage !== 'approved' || mayNotWrite(c, 'first')) return c;
-  if (!settings().checkFirst && !draftProblems(m.subject, m.text, 'first').length) m.status = 'ready';
+  if (before && (before.backup === '' || `${before.subject}\n${before.text}` !== was || !c.thread.includes(before))) return c;
+  if (m.backup) m.tries = (before?.tries || 1) + (before && isBackup(before) ? 1 : 0);
+  if (!settings().checkFirst && !draftProblems(m.subject, m.text, 'first').length && !m.backup) m.status = 'ready';
   c.thread = [...c.thread.filter((x) => x.kind !== 'first' || x.status === 'failed'), m];
   return saveCompany(c);
 }
@@ -343,10 +365,13 @@ export async function draftNext(tenantId = currentTenantId()): Promise<Company |
     const listed = companies(tenantId).filter((c) => c.stage === 'found' && onList(c, s) && c.listedOn >= since && !mayNotWrite(c, 'first', tenantId)).sort((a, b) => b.score - a.score)[0];
     if (listed) approve(listed, 'Thuso, to ask in Discord');
   }
-  const next = companies(tenantId).find((c) => c.stage === 'approved' && !c.thread.some((m) => m.kind === 'first' && m.status !== 'failed') && !mayNotWrite(c, 'first', tenantId));
-  if (!next) return null;
+  const may = companies(tenantId).filter((c) => c.stage === 'approved' && !mayNotWrite(c, 'first', tenantId));
+  const next = may.find((c) => !c.thread.some((m) => m.kind === 'first' && m.status !== 'failed'));
+  // Then Thuso's plain backups: the AI is asked again (it is often only busy).
+  const again = next ? undefined : may.find((c) => c.thread.some((m) => m.kind === 'first' && retryDue(m)));
+  if (!next && !again) return null;
   drafting.add(tenantId);
-  try { return await draftFirst(next); } finally { drafting.delete(tenantId); }
+  try { return await draftFirst((next || again)!, Boolean(again)); } finally { drafting.delete(tenantId); }
 }
 
 export function reject(c: Company, reason: string, by: string): Company {

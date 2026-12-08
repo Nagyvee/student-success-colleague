@@ -37,6 +37,7 @@ const hookPosts: Record<string, unknown>[] = [];
 let patched: Record<string, unknown> | null = null;
 let appStatus = 200;
 let channelSeen = true;
+let aiDown = false;
 
 type M = {
   ctx: typeof import('../src/lib/auth/tenantContext'); acc: typeof import('../src/lib/auth/accounts'); st: typeof import('../src/lib/outbound/store');
@@ -52,6 +53,7 @@ before(async () => {
     const u = new URL(typeof input === 'object' && 'url' in input ? input.url : String(input));
     const method = init?.method || 'GET';
     if (u.host === 'api.anthropic.com') {
+      if (aiDown) return reply({ type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }, 529);
       const body = JSON.parse(String(init?.body || '{}')) as { model: string };
       return reply({ id: 'msg', type: 'message', role: 'assistant', model: body.model, content: [{ type: 'text', text: `\`\`\`json\n${JSON.stringify(FIRST)}\n\`\`\``, citations: null }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 2000, output_tokens: 300 } });
     }
@@ -157,7 +159,8 @@ test('ticked in Discord: found from the token alone, written ahead, asked once a
   for (const x of ['Fast Freight', '8/10', 'Advertised five junior data roles', 'A report for your Durban depot', 'hr@fastfreight.co.za', 'Waiting for an OK', '[their link to stop our emails]']) assert.ok(html.includes(x), x);
   assert.ok(!html.includes(m.out.stopUrl(c)), 'never the stop link itself');
   assert.equal((await m.view.GET(new Request(url), { params: Promise.resolve({ token: `${token.slice(0, -2)}xx` }) })).status, 404);
-  assert.equal(m.out.readView(token, NOW + 31 * DAY), null, 'a month later it does not open');
+  assert.ok(m.out.readView(token, NOW + 300 * DAY), 'kept for later: it still opens months on');
+  assert.equal(m.out.readView(token, NOW + 367 * DAY), null, 'a year later it does not open');
 
   // Only what Discord signed, lately.
   assert.equal((await tick({ type: 1 }, { key: other.privateKey })).status, 401);
@@ -177,7 +180,8 @@ test('ticked in Discord: found from the token alone, written ahead, asked once a
   assert.deepEqual([after.thread[0].status, after.thread[0].by, after.decidedBy], ['ready', 'Pritchart in Discord', 'Pritchart in Discord']);
   assert.match(ok.json!.data!.content!, /^\*\*All done for today\.\*\*/);
   assert.deepEqual(ok.json!.data!.components, []);
-  assert.match(ok.json!.data!.embeds!.at(-1)!.description, /OK'd by Pritchart: Fast Freight/);
+  // What was ticked keeps its link, to open the research and the email later.
+  assert.match(ok.json!.data!.embeds!.at(-1)!.description, /^OK'd by Pritchart: \[Fast Freight\]\(https:\/\/thuso\.example\.org\/b2b\/c\/[^)\s]+\) · 8\/10$/);
   // Ticked twice (an old message): nothing more, and it says why.
   const again = await tick({ type: 3, data: { custom_id: 'b2b:ok', values: [c.id] }, ...from(PRITCHART, 'Pritchart') });
   assert.match(again.json!.data!.embeds!.at(-1)!.description, /Not done: Fast Freight: its first email was OK'd or changed already/);
@@ -196,4 +200,56 @@ test('ticked in Discord: found from the token alone, written ahead, asked once a
   Object.assign(m.st.runState(), { day: m.st.sastDay(NOW), researched: 3, posted: false });
   await m.run.finishDay('default', NOW);
   assert.deepEqual([botPosts.length, hookPosts.length], [0, 0]);
+}));
+
+test("Thuso's plain backup is never ticked in Discord: the AI is asked again, and one OK'd before is held", () => T(async () => {
+  const sent: string[] = [];
+  m.out.mailer.make = (() => ({ sendMail: async (o: { to: string }) => { sent.push(o.to); return { messageId: '<x@y>' }; } })) as unknown as typeof m.out.mailer.make;
+  const firstOf = (c: { thread: import('../src/lib/outbound/types').Message[] }) => c.thread.find((x) => x.kind === 'first')!;
+  const until = async (ok: () => boolean) => { for (let i = 0; i < 6 && !ok(); i++) await m.out.draftNext(); };
+
+  // The AI is busy: Thuso's plain email, plain sentences, marked, and why.
+  aiDown = true;
+  const c = company({ name: 'Rock Mining (Pty) Ltd', domain: 'rock.co.za', city: 'Port Shepstone', service: 'Proof Run learnership pilot', contact: { name: '', role: '', email: 'recruitment@rock.co.za', phone: '', source: 'x' } });
+  m.out.approve(c, 'Thuso, to ask in Discord');
+  await m.out.draftFirst(c);
+  const b = firstOf(c);
+  assert.deepEqual([b.status, b.tries, m.out.isBackup(b), b.subject], ['draft', 1, true, 'The free report for Rock Mining']);
+  assert.match(b.backup!, /^the AI could not be reached/);
+  assert.match(b.text, /^Hello Rock Mining team,\n\nI was reading about Rock Mining in Port Shepstone\. I'm with .+, and we train companies' people in practical technology skills\.\n\nWe have put together the free report: what training juniors costs and returns\. May I send it to you\?$/);
+  assert.deepEqual(m.out.draftProblems(b.subject, b.text, 'first'), []);
+  assert.match(b.error!, /^Thuso's plain backup, not written for them/);
+
+  // Never asked about in Discord, and a tick on an older message does not send it.
+  assert.ok(!m.ad.waiting().some((x) => x.id === c.id));
+  const t = await tick({ type: 3, data: { custom_id: 'b2b:ok', values: [c.id] }, ...from(PRITCHART, 'Pritchart') });
+  assert.match(t.json!.data!.embeds!.at(-1)!.description, /Not done: Rock Mining Pty Ltd: its email is Thuso's plain backup, not written for them/);
+  assert.equal(firstOf(c).status, 'draft');
+  // The page says so too.
+  const token = m.out.viewUrl(c).split('/b2b/c/')[1];
+  assert.match(await (await m.view.GET(new Request('https://thuso.example.org/'), { params: Promise.resolve({ token }) })).text(), /This email is Thuso&#39;s plain backup|This email is Thuso's plain backup/);
+
+  // Asked again after an hour (not before), up to four times; this time the AI writes it, and it waits for a tick.
+  aiDown = false;
+  assert.equal(m.out.retryDue(b), false);
+  assert.ok(m.out.retryDue(b, Date.now() + H + 1000));
+  assert.equal(m.out.retryDue({ ...b, tries: 4 }, Date.now() + 9 * H), false);
+  b.at -= H + 1000;
+  await until(() => !m.out.isBackup(firstOf(c)));
+  assert.deepEqual([firstOf(c).subject, firstOf(c).status, m.out.isBackup(firstOf(c))], [FIRST.subject, 'draft', false]);
+  assert.ok(m.ad.waiting().some((x) => x.id === c.id), 'now it is asked about');
+
+  // One OK'd in Discord before backups were marked: held when it is due, then written again and asked about again.
+  const old = company({ name: 'Old Quarry', domain: 'oldquarry.co.za', contact: { name: '', role: '', email: 'jobs@oldquarry.co.za', phone: '', source: 'x' } });
+  m.out.approve(old, 'Thuso, to ask in Discord');
+  old.thread = [{ id: 'm_old', who: 'us', kind: 'first', subject: 'The free report for Old Quarry', text: 'Hello Old Quarry team,\n\nI read that they hire. We train teams in Proof Run learnership pilot, and it made me think of you.\n\nWe have put together the free report. May I send it to you?', at: Date.now() - 2 * H, status: 'ready', by: 'Pritchart in Discord' }];
+  m.st.saveCompany(old);
+  assert.ok(m.out.isBackup(old.thread[0]));
+  assert.equal(await m.out.pumpSend('default', Date.now()), 0);
+  assert.deepEqual([old.thread[0].status, sent], ['draft', []]);
+  assert.match(old.thread[0].error!, /^Not sent: it is Thuso's plain backup/);
+  await until(() => !m.out.isBackup(firstOf(old)));
+  assert.deepEqual([firstOf(old).subject, firstOf(old).status], [FIRST.subject, 'draft']);
+  // Read by a person in Thuso: theirs to send.
+  assert.equal(m.out.isBackup({ ...old.thread[0], text: 'We train teams in X, and it made me think of you.\n\nWe have put together it.', backup: '' }), false);
 }));

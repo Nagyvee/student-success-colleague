@@ -1,7 +1,7 @@
 import { getAcademyContext, listTenantIds } from '@/lib/auth/accounts';
 import { withTenant } from '@/lib/auth/tenantContext';
 import { bootReady } from '@/lib/engine/automation';
-import { compose, readView } from '@/lib/outbound/outreach';
+import { compose, isBackup, readView } from '@/lib/outbound/outreach';
 import { getCompany, httpLink, sastDay } from '@/lib/outbound/store';
 import { peopleOf, type Company } from '@/lib/outbound/types';
 
@@ -9,7 +9,7 @@ export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 /* One company's research and its first email, for the team in Discord: it
- * opens without signing in, for 30 days, from a signed link. Reading it
+ * opens without signing in, for a year, from a signed link. Reading it
  * changes nothing. Not for search engines. */
 
 const esc = (t: string) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -37,6 +37,7 @@ function status(c: Company): string {
   if (c.stage === 'rejected') return `Not for us${c.decidedBy ? ` (${c.decidedBy})` : ''}.`;
   if (c.consent === 'no') return 'They asked us not to write.';
   if (first?.status === 'sent') return `The first email went on ${day(first.at)}.${c.thread.some((m) => m.who === 'them') ? ' They have answered: see Thuso.' : ''}`;
+  if (first && first.status !== 'failed' && isBackup(first)) return "This email is Thuso's plain backup, not yet written for them: Thuso asks the AI again, and it comes back to Discord once it is.";
   if (first?.status === 'ready') return `OK'd${first.by ? ` by ${first.by}` : ''}: it goes on a weekday between 08:30 and 16:30.`;
   if (first?.status === 'draft') return 'Waiting for an OK: tick it in the B2B channel in Discord, or OK it in Thuso.';
   return 'Its first email is not written yet.';

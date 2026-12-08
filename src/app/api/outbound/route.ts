@@ -8,7 +8,7 @@ import { safeReason } from '@/lib/engine/problems';
 import { aiReady } from '@/lib/outbound/ask';
 import { postTest } from '@/lib/outbound/discord';
 import { botTest, connectBot, endpointUrl, inviteUrl, waiting } from '@/lib/outbound/ask-discord';
-import { approve, compose, draftFirst, draftProblems, mailer, mayNotWrite, notFit, officeHours, reject, sendMessage, sendingBlocked, stopFor } from '@/lib/outbound/outreach';
+import { approve, compose, draftFirst, draftProblems, isBackup, mailer, mayNotWrite, notFit, officeHours, reject, sendMessage, sendingBlocked, stopFor } from '@/lib/outbound/outreach';
 import { addIdeals, isRejectReason, learnIdeals } from '@/lib/outbound/research';
 import { findNow, researchBlocked } from '@/lib/outbound/run';
 import { CALL_OUTCOMES, PIPELINE, REJECT_REASONS, STAGE_LABEL, ownerOf, type Company, type Stage } from '@/lib/outbound/types';
@@ -233,6 +233,8 @@ export async function POST(req: Request) {
         if (!c || !m || (m.status !== 'draft' && m.status !== 'ready')) return bad('That email has gone already.');
         m.subject = str(b.subject, 140) || m.subject;
         m.text = str(b.text, 4000) || m.text;
+        // A person has read it here: no longer Thuso's backup.
+        if (m.kind === 'first') { if (isBackup(m)) m.error = undefined; m.backup = ''; }
         if (Array.isArray(b.magnets)) { const ok = new Set([...settings().magnets.map((x) => x.id), 'booking']); m.magnets = b.magnets.map(String).filter((x) => ok.has(x)); }
         saveCompany(c);
         return NextResponse.json({ ok: true, detail: 'Saved.' });
@@ -257,6 +259,8 @@ export async function POST(req: Request) {
             if (why) { not.push(`${c.name}: ${why}`); continue; }
             m.status = 'ready';
             m.error = undefined;
+            // OK'd by a person who read it here (a backup too).
+            if (m.kind === 'first') m.backup = '';
             n++;
           }
           saveCompany(c);
