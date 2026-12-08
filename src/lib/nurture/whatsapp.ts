@@ -148,12 +148,15 @@ async function phoneFieldIds(mc: ReturnType<typeof manychat>, known?: Awaited<Re
 }
 
 const firstNameOf = (rec: Pick<DataRecord, 'name' | 'fields'>) => (rec.fields.first_name || rec.name).trim().split(/\s+/)[0] || '';
+/** The names ManyChat may have them under: their full name, and their first name (WhatsApp often shows only that). */
+const namesOf = (rec: Pick<DataRecord, 'name' | 'fields'>) => [rec.name, [rec.fields.first_name, rec.fields.last_name].filter(Boolean).join(' '), firstNameOf(rec)];
 
 /** Sends one lead the WhatsApp they are due, and remembers it. Everything is checked again here. */
 async function sendTo(mc: ReturnType<typeof manychat>, rec: DataRecord, kind: WaKind, s: ReturnType<typeof settings>, fields: number[], tenantId: string, at0 = Date.now()): Promise<Outcome> {
   const set = (k: string, v: string) => setRecordField(rec.sourceId, rec.key, k, v);
   const later = (days: number) => set('whatsapp_retry_at', new Date(Date.now() + days * DAY).toISOString());
-  const found = await mc.find(rec.phone, rec.email, fields);
+  // Already known (Thuso added them, or they wrote to Thuso): that contact first.
+  const found = await mc.find(rec.phone, rec.email, fields, { id: rec.fields.manychat_id, names: namesOf(rec) });
   if (found.error) return { result: 'account', detail: found.error };
   let contact = found.contact;
   if (!contact) {
@@ -163,6 +166,9 @@ async function sendTo(mc: ReturnType<typeof manychat>, rec: DataRecord, kind: Wa
     if (!made.ok || !made.data?.id) {
       if (accountProblem(made.status, made.error)) return { result: 'account', detail: made.error };
       later(7);
+      // In ManyChat under another name: it cannot say who, and cannot look a WhatsApp number up. That is this
+      // one lead, not ManyChat failing, so it never counts towards pausing everyone.
+      if (/whats\s?app id already exists/i.test(made.error)) return { result: 'skipped', detail: 'in ManyChat already under another name, and ManyChat cannot look a WhatsApp number up; tried again in a week' };
       return { result: 'failed', detail: `could not be added to ManyChat: ${made.error}` };
     }
     contact = { ...made.data, first_name: made.data.first_name || firstNameOf(rec) };

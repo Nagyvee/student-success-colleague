@@ -23,7 +23,8 @@ const PROGRAMME = 'Data Analytics with Python & SQL';
 const NOW = Date.parse('2026-11-25T09:00:00Z');
 const iso = (t: number) => new Date(t).toISOString();
 
-type Contact = { id: number; first_name: string; phone?: string; whatsapp_phone?: string; optin_whatsapp?: boolean; last_interaction?: string | null; tags?: { name: string }[]; sa?: string };
+type Contact = { id: number; first_name: string; name?: string; phone?: string; whatsapp_phone?: string; optin_whatsapp?: boolean; last_interaction?: string | null; tags?: { name: string }[]; sa?: string };
+const nine = (v?: string) => String(v || '').replace(/\D/g, '').slice(-9);
 let contacts: Contact[] = [];
 let flows = [{ ns: NUDGE, name: 'Thuso - Quiz nudge' }, { ns: VIDEO, name: 'Thuso - Programme video' }];
 let failField: { status: number; message: string } | null = null;
@@ -63,7 +64,21 @@ before(async () => {
         return c ? ok(c) : bad(400, 'Subscriber not found');
       }
       case '/fb/subscriber/findByCustomField': return ok(contacts.filter((x) => x.sa && x.sa === u.searchParams.get('field_value')));
-      case '/fb/subscriber/createSubscriber': { created.push(body); return ok({ id: 900 + created.length, first_name: body.first_name }); }
+      case '/fb/subscriber/findByName': return ok(contacts.filter((x) => (x.name || x.first_name) === u.searchParams.get('name')));
+      case '/fb/subscriber/getInfo': {
+        const c = contacts.find((x) => String(x.id) === u.searchParams.get('subscriber_id'));
+        return c ? ok(c) : bad(400, 'Subscriber does not exist');
+      }
+      case '/fb/subscriber/createSubscriber': {
+        // ManyChat knows a WhatsApp number once, and says so without saying who.
+        if (contacts.some((x) => nine(x.whatsapp_phone) && nine(x.whatsapp_phone) === nine(body.whatsapp_phone))) {
+          return new Response(JSON.stringify({ status: 'error', message: 'Validation error', details: { wa_id: { message: [`This WhatsApp ID already exists: ${String(body.whatsapp_phone).replace(/\D/g, '')}`] }, warning: ['Permission denied to import phone. Please contact support to enable this feature'] } }), { status: 400 });
+        }
+        created.push(body);
+        // It keeps the WhatsApp number but not the phone (no permission to import it), so a phone search misses it later.
+        contacts.push({ id: 900 + created.length, first_name: body.first_name, whatsapp_phone: body.whatsapp_phone });
+        return ok({ id: 900 + created.length, first_name: body.first_name });
+      }
       case '/fb/subscriber/addTagByName':
         if (!tagOk) return bad(400, 'Tag could not be added');
         tagged.push({ id: body.subscriber_id, tag: body.tag_name });
@@ -225,6 +240,43 @@ test('a contact ManyChat made from a WhatsApp chat is found by "SA Phone"; a dif
   contacts = [{ id: 22, first_name: 'Someone', whatsapp_phone: '+27839999999', sa: b.phone }];
   assert.equal(await m.wa.pumpWhatsApp('default', NOW), 0, 'the field says one number, their WhatsApp is another');
   assert.deepEqual(sent.map((x) => x.id), [21]);
+}));
+
+test('one already in ManyChat gets the message: by the contact Thuso knows, or by name with their own WhatsApp number; one it cannot find never pauses everyone', () => T(async () => {
+  await unpause();
+  m.acc.updateTenantIntegrations('default', { whatsappFollowups: { addContacts: true } });
+  // ManyChat made them from a WhatsApp chat: no phone, no SA Phone. Found by name; the same name with another number is someone else.
+  const a = lead();
+  contacts = [
+    { id: 40, first_name: 'Thandi', name: 'Thandi Mokoena', whatsapp_phone: '27839999999' },
+    { id: 41, first_name: 'Thandi', name: 'Thandi Mokoena', whatsapp_phone: a.phone.replace(/^\+/, '') },
+  ];
+  assert.equal(await m.wa.pumpWhatsApp('default', NOW), 1);
+  assert.deepEqual(sent.map((x) => x.id), [41]);
+  assert.equal(created.length, 0, 'never added again');
+  assert.equal(f(a.key).manychat_id, '41');
+
+  // Thuso added them before, and ManyChat kept only their WhatsApp number (not the phone, not their name): found by the contact Thuso knows.
+  const b = lead({ manychat_id: '55' });
+  contacts = [{ id: 55, first_name: 'Thandi', name: 'T', whatsapp_phone: b.phone }, { id: 56, first_name: 'X', name: 'X', whatsapp_phone: '27831111111' }];
+  sent.length = 0;
+  assert.equal(await m.wa.pumpWhatsApp('default', NOW), 1);
+  assert.deepEqual(sent.map((x) => x.id), [55]);
+  // A contact Thuso knew that is now another number is never used.
+  const c = lead({ manychat_id: '56' });
+  sent.length = 0;
+  assert.equal(await m.wa.pumpWhatsApp('default', NOW), 1);
+  assert.deepEqual(sent.map((x) => x.id), [901], 'added as new');
+
+  // In ManyChat under a name we do not have: three like that are left for a week, and nobody else waits.
+  const others = [lead(), lead(), lead()];
+  contacts = others.map((x, i) => ({ id: 70 + i, first_name: 'Someone', name: `Someone ${i}`, whatsapp_phone: x.phone }));
+  sent.length = 0;
+  assert.equal(await m.wa.pumpWhatsApp('default', NOW), 0);
+  for (const x of others) assert.ok(f(x.key).whatsapp_retry_at && !f(x.key).whatsapp_nudge_at);
+  assert.equal(m.wa.whatsappDay(NOW - DAY, NOW + 1, 'default', NOW + 1).pausedUntil, 0, 'not paused');
+  assert.equal(m.wa.whatsappDay(NOW - DAY, NOW + 1, 'default', NOW + 1).failed.length, 0, 'not a failure');
+  void c;
 }));
 
 test('no answer from ManyChat: it may have gone, so it is never sent again', () => T(async () => {

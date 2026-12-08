@@ -1,10 +1,11 @@
 /* ManyChat's API, the parts the WhatsApp follow-ups need.
  *
  * Every call answers { ok, data, error, status } and never throws.
- * ManyChat can find a contact by its system phone or email, or by a text
- * custom field, but not by WhatsApp number: contacts it made itself from a
- * WhatsApp chat have no system phone, so any text field that holds a phone
- * number ("SA Phone") is searched too. */
+ * ManyChat can find a contact by its system phone or email, by a text custom
+ * field, or by full name, but not by WhatsApp number: contacts it made itself
+ * from a WhatsApp chat have no system phone, so any text field that holds a
+ * phone number ("SA Phone") is searched too, and then the lead's name, keeping
+ * only a contact whose WhatsApp number is theirs. */
 
 const BASE = 'https://api.manychat.com';
 
@@ -99,14 +100,25 @@ export function manychat(apiKey: string, timeoutMs = 10_000) {
     sendFlow: (id: string | number, ns: string) => call('POST', '/fb/sending/sendFlow', { body: { subscriber_id: Number(id), flow_ns: ns } }),
 
     /** The contact with this WhatsApp number, or null when ManyChat has none. A contact found some other way
-     *  (by email) with a different number is someone else's phone: never used. */
-    async find(phone: string, email: string, phoneFieldIds: number[]): Promise<{ contact: McContact | null; error: string; status: number }> {
+     *  (by email or name) with a different number is someone else's phone: never used.
+     *  `id`: the contact Thuso already knows for this lead (ManyChat may refuse to keep the phone of one Thuso
+     *  added, so a phone search would not find it again). `names`: ManyChat cannot look a WhatsApp number up, so a
+     *  contact it made from a WhatsApp chat (no phone, no phone field) is looked for by name, and kept only when
+     *  its WhatsApp number is this one. */
+    async find(phone: string, email: string, phoneFieldIds: number[], o: { id?: string; names?: string[] } = {}): Promise<{ contact: McContact | null; error: string; status: number }> {
       const want = samePhoneKey(phone);
       const fits = (c: McContact, trusted: boolean) => {
         const has = [c.whatsapp_phone, c.phone].map(samePhoneKey).filter(Boolean);
         return has.length ? has.includes(want) : trusted;
       };
       const bad = (r: McReply) => r.status === 0 || r.status === 401 || r.status === 403 || r.status === 429 || r.status >= 500 || accountTrouble(r.error);
+      if (o.id && /^\d+$/.test(o.id)) {
+        const r = await call('GET', '/fb/subscriber/getInfo', { query: { subscriber_id: o.id } });
+        if (bad(r)) return { contact: null, error: r.error, status: r.status };
+        // Gone from ManyChat, or now someone else's number: looked for as if new.
+        const known = one(r.data).find((c) => fits(c, true));
+        if (known) return { contact: known, error: '', status: 200 };
+      }
       const byPhone = await call('GET', '/fb/subscriber/findBySystemField', { query: { phone } });
       if (bad(byPhone)) return { contact: null, error: byPhone.error, status: byPhone.status };
       let hit = one(byPhone.data).find((c) => fits(c, true));
@@ -123,6 +135,14 @@ export function manychat(apiKey: string, timeoutMs = 10_000) {
         const r = await call('GET', '/fb/subscriber/findBySystemField', { query: { email } });
         if (bad(r)) return { contact: null, error: r.error, status: r.status };
         hit = one(r.data).find((c) => fits(c, false));
+      }
+      const names = [...new Set((o.names || []).map((x) => x.replace(/\s+/g, ' ').trim()).filter((x) => x.length >= 2))].slice(0, 3);
+      for (const name of hit ? [] : names) {
+        const r = await call('GET', '/fb/subscriber/findByName', { query: { name } });
+        if (bad(r)) return { contact: null, error: r.error, status: r.status };
+        // The same name is not the same person: only their WhatsApp number says so.
+        hit = one(r.data).find((c) => fits(c, false));
+        if (hit) break;
       }
       return { contact: hit || null, error: '', status: 200 };
     },
