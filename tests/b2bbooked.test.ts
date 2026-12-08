@@ -217,6 +217,64 @@ test('booked in the calendar: cheered once with the call brief, followed when it
   assert.deepEqual([won.stage, won.result!.what, won.result!.by], ['won', 'going_ahead', 'Pritchart in Discord']);
 }));
 
+test('Calendly: only the booking link\'s event type is opened, our link names the company, and a reschedule is a move', () => T(async () => {
+  botPosts.length = 0;
+  calendar = ics('');
+  const API = 'https://api.calendly.com';
+  const opened: string[] = [];
+  let first = { uri: `${API}/scheduled_events/E1`, status: 'active', start_time: '2026-11-27T09:00:00.000000Z' };
+  let second: typeof first | null = null;
+  const c = company({ name: 'Booker Co', domain: 'bookerco.co.za', contact: { name: '', role: '', email: 'info@bookerco.co.za', phone: '', source: 'x' } });
+  const invitee = { email: 'Thabo.Boss@gmail.com', name: 'Thabo Boss', status: 'active', tracking: { utm_source: 'thuso', utm_medium: 'email', utm_campaign: 'b2b', utm_content: c.id }, questions_and_answers: [{ question: 'Company', answer: 'Booker Co' }] };
+  (await import('../src/lib/outbound/calendly')).calendlyWeb.get = async (url: string, token: string) => {
+    opened.push(url);
+    const ok = (json: unknown) => ({ ok: true, status: 200, json: json as Record<string, unknown> });
+    if (token !== 'cal-token') return { ok: false, status: 401, json: { title: 'Unauthenticated' } };
+    if (url === `${API}/users/me`) return ok({ resource: { uri: `${API}/users/U1` } });
+    if (url.startsWith(`${API}/event_types?`)) return ok({ collection: [{ uri: `${API}/event_types/B2B`, name: 'B2B call', scheduling_url: 'https://calendly.com/melsoft/b2b-call' }, { uri: `${API}/event_types/STU`, name: 'Student consultation', scheduling_url: 'https://calendly.com/melsoft/students' }] });
+    if (url.startsWith(`${API}/scheduled_events?`)) {
+      const ev = (x: typeof first, type = 'B2B') => ({ ...x, name: type === 'B2B' ? 'B2B call' : 'Student consultation', event_type: `${API}/event_types/${type}`, event_memberships: [{ user_email: 'nkosi@melsoft.example' }] });
+      return ok({ collection: [ev(first), ...(second ? [ev(second)] : []), ev({ uri: `${API}/scheduled_events/S1`, status: 'active', start_time: '2026-11-26T12:00:00.000000Z' }, 'STU')], pagination: { next_page: null } });
+    }
+    if (url === `${API}/scheduled_events/E1/invitees?count=20`) return ok({ collection: [{ ...invitee, status: first.status }] });
+    if (url === `${API}/scheduled_events/E2/invitees?count=20`) return ok({ collection: [invitee] });
+    return { ok: false, status: 404, json: null };
+  };
+  m.st.saveSettings({ calendars: '', calendlyToken: 'wrong', bookingLink: 'https://calendly.com/melsoft/b2b-call' });
+  assert.equal(m.st.publicSettings().calendlyToken, '••••rong', 'never shown again');
+  assert.equal(await m.cal.checkCalendars('default', NOW), 0);
+  assert.match(m.st.runState().calendar!.problem, /^Calendly does not accept that token/);
+
+  m.st.saveSettings({ calendlyToken: 'cal-token' });
+  assert.equal(await m.cal.checkCalendars('default', NOW), 1);
+  // Booked from a Gmail address: our link named the company.
+  assert.deepEqual([c.stage, c.booked!.by, c.booked!.when, c.booked!.who], ['call_booked', 'Calendly', Date.parse('2026-11-27T09:00:00Z'), ['Thabo Boss (thabo.boss@gmail.com)']]);
+  assert.match(m.st.runState().calendar!.scope!, /^Only the "B2B call" calls/);
+  assert.ok(!opened.some((u) => u.includes('/S1/')), 'a student consultation is never opened');
+  await m.bk.pumpBooked('default', NOW + 60_000);
+  assert.equal(botPosts.length, 1);
+  assert.match((botPosts[0] as { embeds: { footer: { text: string } }[] }).embeds[0].footer.text, /^Booked in Calendly/);
+
+  // Rescheduled: Calendly cancels the first and books a second. It moved; nobody is cheered again.
+  first = { ...first, status: 'canceled' };
+  second = { uri: `${API}/scheduled_events/E2`, status: 'active', start_time: '2026-11-30T09:00:00.000000Z' };
+  assert.equal(await m.cal.checkCalendars('default', NOW + 600_000), 0);
+  assert.deepEqual([c.booked!.uid, c.booked!.when, c.booked!.movedFrom, c.booked!.cancelledAt, c.callAt], [`${API}/scheduled_events/E2`, Date.parse('2026-11-30T09:00:00Z'), Date.parse('2026-11-27T09:00:00Z'), undefined, '2026-11-30T11:00']);
+  await m.bk.pumpBooked('default', NOW + 660_000);
+  assert.equal(botPosts.length, 1);
+  // Then cancelled for good.
+  second = { ...second, status: 'canceled' };
+  await m.cal.checkCalendars('default', NOW + 1_200_000);
+  assert.ok(c.booked!.cancelledAt);
+  assert.equal(c.stage, 'qualified');
+
+  // Our Calendly link names the company it went to; any other link stays as it is.
+  const mail = m.out.compose(c, { id: 'r1', who: 'us', kind: 'reply', subject: 'Re: hello', text: 'Happy to talk. Pick a time that suits you.', at: NOW, status: 'draft', magnets: ['booking'] });
+  assert.ok(mail.text.includes(`Choose a time for a call: https://calendly.com/melsoft/b2b-call?utm_source=thuso&utm_medium=email&utm_campaign=b2b&utm_content=${c.id}`));
+  assert.equal(m.out.compose(c, { id: 'r2', who: 'us', kind: 'reply', subject: 'x', text: 'x', at: NOW, status: 'draft', magnets: [] }).text.includes('utm_'), false);
+  m.st.saveSettings({ calendlyToken: '', bookingLink: 'https://cal.example.org/team', calendars: 'https://calendar.example.org/ical/team/private-abc/basic.ics' });
+}));
+
 test('a cancelled call goes back to ready for a call; one said on the page is cheered too, with no time yet', () => T(async () => {
   botPosts.length = 0;
   const d = company({ name: 'Slow Co', domain: 'slow.co.za', contact: { name: '', role: '', email: 'hr@slow.co.za', phone: '', source: 'x' } });

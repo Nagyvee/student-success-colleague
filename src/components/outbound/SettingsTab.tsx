@@ -151,22 +151,31 @@ export default function SettingsTab({ data, act }: { data: Overview; act: Act })
         <div className="pg-actions"><button type="button" className="btn ghost sm" disabled={Boolean(busy) || dirty} onClick={() => void run('discord', { action: 'testDiscord' })}>{busy === 'discord' ? 'Posting…' : 'Send a test'}</button>{dirty && <span className="nu-hint">Save first.</span>}</div>
       </Card>
 
-      <Card icon="calendar" title="Calls booked" sub="When a company we wrote to books a call, Thuso finds it in the calendar, cheers in the B2B channel, and gives the people on the call a page with everything for it. An hour after the call it asks them how it went.">
+      <Card icon="calendar" title="Calls booked" sub="When a company we wrote to books a call, Thuso cheers in the B2B channel and gives the people on the call a page with everything for it. An hour after the call it asks them how it went. Other bookings are never kept.">
         <div className="nu-form">
-          <label className="field is-full"><span>The calendar the bookings go into: its secret address in iCal format (one per line)</span><textarea {...area('calendars', 2)} placeholder="https://calendar.google.com/calendar/ical/…/private-…/basic.ics" autoComplete="off" spellCheck={false} /></label>
+          <label className="field is-full"><span>Calendly: a personal access token (the account whose link is the Booking link)</span><input type="password" {...text('calendlyToken')} placeholder="Calendly → Integrations & apps → API and webhooks → Generate new token" autoComplete="new-password" /></label>
           <label className="field"><span>Who is cheered (their Discord username)</span><input {...text('cheerWho')} placeholder="Who gets the Great job" autoComplete="off" /></label>
           <label className="field"><span>Who is on the calls (Discord usernames)</span><input {...text('briefWho')} placeholder="Comma-separated" autoComplete="off" /></label>
         </div>
-        {data.booked.calendars > 0 && (data.booked.problem
+        {(data.booked.calendly || data.booked.calendars > 0) && (data.booked.problem
           ? <p className="ob-con"><Icon name="warn" size={12} /> {data.booked.problem}.</p>
-          : data.booked.checkedAt > 0 && <p className="ob-ok"><Icon name="check" size={13} /> Read at {new Date(data.booked.checkedAt).toLocaleTimeString('en-ZA', { hour: '2-digit', minute: '2-digit' })}: {data.booked.events} events. Thuso looks every ten minutes and keeps only the calls with companies we wrote to.</p>)}
+          : data.booked.checkedAt > 0 && <p className="ob-ok"><Icon name="check" size={13} /> Read at {new Date(data.booked.checkedAt).toLocaleTimeString('en-ZA', { hour: '2-digit', minute: '2-digit' })}: {data.booked.events} calls. {data.booked.scope ? `${data.booked.scope}. ` : ''}Thuso looks every ten minutes and keeps only the calls with companies we wrote to.</p>)}
         {!f.discordBot && (f.cheerWho || f.briefWho) && <p className="nu-hint">Without the bot above, they are named but not tagged, and how a call went is said on this page.</p>}
         <details className="ob-how">
-          <summary>Where to find the calendar&apos;s secret address</summary>
+          <summary>How to connect Calendly (two minutes, once)</summary>
           <ol>
-            <li>Google Calendar (a booking page, or Calendly or Cal.com connected to Google): on a computer, open Settings, choose the calendar the bookings go into under &quot;Settings for my calendars&quot;, then Integrate calendar → &quot;Secret address in iCal format&quot;. Copy it.</li>
-            <li>Outlook or Microsoft 365: Settings → Calendar → Shared calendars → Publish a calendar. Choose the calendar and &quot;Can view all details&quot;, press Publish, and copy the ICS link.</li>
-            <li>Paste it above and press Save. Keep it private: anyone with it can see that calendar.</li>
+            <li>Best: give B2B calls their own event type in Calendly (for example &quot;B2B call, 25 minutes&quot;) and put its link in Booking link (The outreach mailbox, below). Thuso then reads only that event type&apos;s calls; your other bookings are never opened.</li>
+            <li>In Calendly: Integrations &amp; apps → API and webhooks → Personal access tokens → Generate new token. Name it Thuso, copy it, paste it above and press Save.</li>
+            <li>The booking link in Thuso&apos;s emails says which company it went to, so a call booked from it is theirs whoever books it. Calls booked another way count when the person is from a company we wrote to.</li>
+          </ol>
+        </details>
+        <details className="ob-how">
+          <summary>Not Calendly: read a calendar instead</summary>
+          <div className="nu-form"><label className="field is-full"><span>The calendar the bookings go into: its secret address in iCal format (one per line)</span><textarea {...area('calendars', 2)} placeholder="https://calendar.google.com/calendar/ical/…/private-…/basic.ics" autoComplete="off" spellCheck={false} /></label></div>
+          <ol>
+            <li>Google Calendar: on a computer, Settings → the calendar under &quot;Settings for my calendars&quot; → Integrate calendar → &quot;Secret address in iCal format&quot;.</li>
+            <li>Outlook or Microsoft 365: Settings → Calendar → Shared calendars → Publish a calendar, &quot;Can view all details&quot;, then copy the ICS link.</li>
+            <li>Keep it private: anyone with it can see that calendar. Thuso keeps only the calls with companies we wrote to.</li>
           </ol>
         </details>
       </Card>

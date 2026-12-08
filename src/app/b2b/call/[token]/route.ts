@@ -1,7 +1,7 @@
 import { getAcademyContext, listTenantIds } from '@/lib/auth/accounts';
 import { withTenant } from '@/lib/auth/tenantContext';
 import { bootReady } from '@/lib/engine/automation';
-import { conversation, unknowns, whenWords } from '@/lib/outbound/booked';
+import { bookedWhere, conversation, unknowns, whenWords } from '@/lib/outbound/booked';
 import { readView, viewUrl } from '@/lib/outbound/outreach';
 import { getCompany, sastDay, settings } from '@/lib/outbound/store';
 import { CALL_RESULTS, peopleOf, type Company } from '@/lib/outbound/types';
@@ -23,7 +23,7 @@ function status(c: Company): string {
   if (c.result) return `${CALL_RESULTS.find((r) => r.id === c.result!.what)?.label || 'Done'}: said by ${c.result.by} on ${day(c.result.at)}.`;
   if (!b) return 'No call is booked with them yet.';
   if (b.cancelledAt) return `The call was cancelled (seen on ${day(b.cancelledAt)}).`;
-  return `Booked ${b.by === 'the calendar' ? 'in the calendar' : `by ${b.by}`} on ${day(b.at)}.${b.movedFrom ? ` Moved from ${whenWords(b.movedFrom)}.` : ''}`;
+  return `Booked ${bookedWhere(b.by)} on ${day(b.at)}.${b.movedFrom ? ` Moved from ${whenWords(b.movedFrom)}.` : ''}`;
 }
 
 /** How we got here, oldest first. */

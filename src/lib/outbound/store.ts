@@ -22,7 +22,7 @@ const MAGNETS = (): Magnet[] => [
 export const defaults = (): OutboundSettings => ({
   researchOn: false, perDay: 20, showPerDay: 10, minScore: 6, addressOnly: true, hour: 7, budgetUsd: 50,
   about: '', services: '', ideal: '', profile: '', searchIdeas: [], signals: '', rules: '', never: '', sectors: '', provinces: '', sizeMin: 20, sizeMax: 200, avoid: '',
-  writer: 'haiku', discordWebhook: '', discordBot: '', askHour: 10, askWho: '', calendars: '', cheerWho: '', briefWho: '',
+  writer: 'haiku', discordWebhook: '', discordBot: '', askHour: 10, askWho: '', calendars: '', calendlyToken: '', cheerWho: '', briefWho: '',
   sendingOn: false, checkFirst: true, checkReplies: true, sendPerDay: 5,
   smtpHost: '', smtpPort: 465, smtpUser: '', smtpPass: '', imapHost: '', fromName: '', fromTitle: '', bookingLink: '', address: '', callsWith: '',
   magnets: MAGNETS(),
@@ -54,7 +54,7 @@ const maskCalendars = (v: string) => { const n = calendarList(v).length; return 
 /** The settings a browser may see: no password, no webhook, no calendar address. */
 export function publicSettings(tenantId = currentTenantId()): OutboundSettings {
   const s = settings(tenantId);
-  return { ...s, smtpPass: mask(s.smtpPass), discordWebhook: mask(s.discordWebhook), discordBot: mask(s.discordBot), calendars: maskCalendars(s.calendars) };
+  return { ...s, smtpPass: mask(s.smtpPass), discordWebhook: mask(s.discordWebhook), discordBot: mask(s.discordBot), calendars: maskCalendars(s.calendars), calendlyToken: mask(s.calendlyToken) };
 }
 
 const WORDS = ['about', 'services', 'ideal', 'profile', 'signals', 'rules'] as const;
@@ -89,6 +89,7 @@ export function saveSettings(p: Partial<Record<keyof OutboundSettings, unknown>>
     writer: p.writer === 'sonnet' || p.writer === 'haiku' ? p.writer : s.writer,
     discordWebhook: secret(p.discordWebhook, s.discordWebhook), discordBot: secret(p.discordBot, s.discordBot), askHour: num(p.askHour, s.askHour, 6, 16), askWho: text(p.askWho, s.askWho, 300),
     calendars: typeof p.calendars !== 'string' || p.calendars.startsWith('••••') ? s.calendars : calendarList(p.calendars).join('\n'),
+    calendlyToken: typeof p.calendlyToken !== 'string' || p.calendlyToken.startsWith('••••') ? s.calendlyToken : p.calendlyToken.trim().slice(0, 2000),
     cheerWho: text(p.cheerWho, s.cheerWho, 300), briefWho: text(p.briefWho, s.briefWho, 300),
     // What Thuso learnt from Discord: kept while the token and webhook stay the same, never from the browser.
     ...(s.bot && secret(p.discordBot, s.discordBot) === s.discordBot && secret(p.discordWebhook, s.discordWebhook) === s.discordWebhook ? { bot: s.bot } : {}),

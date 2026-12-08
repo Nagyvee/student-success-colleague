@@ -227,6 +227,8 @@ export interface OutboundSettings {
   bot?: DiscordBot;
   /** The calendars calls are booked into: their secret iCal addresses, one per line. A booking from a company we wrote to is found there. */
   calendars: string;
+  /** A Calendly personal access token: the calls booked through our booking link are read from Calendly itself. */
+  calendlyToken: string;
   /** Who is cheered when a call is booked (Discord usernames or IDs, comma-separated). */
   cheerWho: string;
   /** Who is on the calls: tagged with the call brief, and asked how it went (Discord usernames or IDs). */
@@ -309,7 +311,7 @@ export interface RunState {
   askTriedAt?: number;
   askDone?: { day: string; lines: string[] };
   /** The calendars: when they were last read, and what was wrong, in words. */
-  calendar?: { checkedAt: number; problem: string; events: number };
+  calendar?: { checkedAt: number; problem: string; events: number; /** Which of the Calendly calls are read, in words. */ scope?: string };
   lastSendAt: number;
   /** The mailbox refused: nothing is sent before this. */
   pausedUntil?: number;

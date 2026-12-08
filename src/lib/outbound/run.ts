@@ -295,7 +295,7 @@ export async function pumpOutbound(tenantId = currentTenantId(), now = Date.now(
   // The day's first emails, asked about in the B2B channel with lists to tick (each weekday from the hour in Settings).
   if (now - (t.ask || 0) >= 60_000) { t.ask = now; await postAsk(tenantId, now).catch(() => 0); }
   // Calls booked: found in the team's calendars, cheered with everything for the call, and asked about after it.
-  if (s.calendars && now - (t.cal || 0) >= 600_000) { t.cal = now; await checkCalendars(tenantId, now).catch(() => 0); }
+  if ((s.calendars || s.calendlyToken) && now - (t.cal || 0) >= 600_000) { t.cal = now; await checkCalendars(tenantId, now).catch(() => 0); }
   if (now - (t.booked || 0) >= 60_000) { t.booked = now; await pumpBooked(tenantId, now).catch(() => 0); }
   // The team's own companies: one weekly look at a time, after the day's research; what was new, once a day.
   if (s.watchOn && now - (t.watch || 0) >= 15_000) { t.watch = now; void watchStep(tenantId, now).then(() => postWatch(tenantId, now)).catch(() => 0); }

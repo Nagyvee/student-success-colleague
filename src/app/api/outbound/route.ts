@@ -64,7 +64,7 @@ function overview(manager: boolean) {
     calls: dueCalls().slice(0, 60).map((c) => ({ ...row(c), brief: callBrief(c) })),
     callAfterDays: s.callAfterDays,
     // Calls booked: the calendars Thuso reads, and when it last did.
-    booked: { calendars: calendarList(s.calendars).length, checkedAt: run.calendar?.checkedAt || 0, problem: run.calendar?.problem || '', events: run.calendar?.events || 0 },
+    booked: { calendars: calendarList(s.calendars).length, calendly: Boolean(s.calendlyToken), checkedAt: run.calendar?.checkedAt || 0, problem: run.calendar?.problem || '', events: run.calendar?.events || 0, scope: run.calendar?.scope || '' },
     // The day's first emails, asked about in Discord with lists to tick.
     ask: { ready: askReady(s), hour: s.askHour, waiting: waiting().length, invite: s.bot?.appId ? inviteUrl(s.bot) : '', endpoint: endpointUrl(), problem: s.discordBot ? s.bot?.problem || (s.bot ? '' : 'Save again to connect the bot.') : '' },
     // The weekly look at the team's own companies.
@@ -128,14 +128,14 @@ export async function POST(req: Request) {
     switch (action) {
       case 'saveSettings': {
         const was = settings();
-        const before = { bot: was.discordBot, hook: was.discordWebhook, who: `${was.askWho}|${was.cheerWho}|${was.briefWho}`, ok: !was.bot?.problem && Boolean(was.bot), cal: was.calendars };
+        const before = { bot: was.discordBot, hook: was.discordWebhook, who: `${was.askWho}|${was.cheerWho}|${was.briefWho}`, ok: !was.bot?.problem && Boolean(was.bot), cal: `${was.calendars}|${was.calendlyToken}|${was.bookingLink}` };
         const next = saveSettings((b.settings || {}) as Record<string, unknown>);
         // The calendars: read now, so a wrong address is said at once.
         let cal = '';
-        if (next.calendars && next.calendars !== before.cal) {
+        if ((next.calendars || next.calendlyToken) && `${next.calendars}|${next.calendlyToken}|${next.bookingLink}` !== before.cal) {
           const n = await checkCalendars().catch(() => 0);
           const r = runState().calendar;
-          cal = r?.problem ? ` Calendars: ${r.problem}.` : ` Calendars read (${r?.events || 0} events)${n ? `: ${n} ${n === 1 ? 'call' : 'calls'} booked with companies we wrote to` : ''}. Thuso looks again every ten minutes.`;
+          cal = r?.problem ? ` Calls booked: ${r.problem}.` : ` Calls booked: read (${r?.events || 0} calls)${n ? `, ${n} with companies we wrote to` : ''}.${r?.scope ? ` ${r.scope}.` : ''} Thuso looks again every ten minutes.`;
         }
         // The Discord bot: what it is, where it posts, who may tick, and Discord told where to send the ticks.
         let bot = '';

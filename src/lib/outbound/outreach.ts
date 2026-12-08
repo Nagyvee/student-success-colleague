@@ -11,6 +11,7 @@ import { HAIKU, SONNET, ask, jsonOf } from './ask';
 import { postHandover, postNote } from './discord';
 import { generalAddress, onList, type Company, type Magnet, type Message, type Qualified } from './types';
 import { outOfDate } from './clock';
+import { trackedLink } from './calendly';
 import { askReady, blockedReason, companies, countedTo, isWeekday, log, missingForSending, nid, runState, saveCompany, saveRun, sastDay, sastHour, setStage, settings, told } from './store';
 
 /* The conversation.
@@ -222,7 +223,8 @@ export function compose(c: Company, m: Message, tenantId = currentTenantId()): {
   const s = settings(tenantId);
   const academy = getAcademyContext(tenantId).academyName;
   const given = s.magnets.filter((x) => m.magnets?.includes(x.id) && x.link);
-  const links = [...given.map((x) => ({ label: x.name, url: x.link })), ...(m.magnets?.includes('booking') && s.bookingLink ? [{ label: 'Choose a time for a call', url: s.bookingLink }] : [])];
+  // Our Calendly link says which company it went to, so the booking is theirs whoever makes it.
+  const links = [...given.map((x) => ({ label: x.name, url: x.link })), ...(m.magnets?.includes('booking') && s.bookingLink ? [{ label: 'Choose a time for a call', url: trackedLink(s.bookingLink, c.id) }] : [])];
   const stop = stopUrl(c, tenantId);
   const who = [s.fromName, s.fromTitle, academy].filter(Boolean);
   const why = m.kind === 'first' ? `We found ${c.name} on its public website. This is the only email we will send unless you answer.` : 'You are getting this because you answered our email.';

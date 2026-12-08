@@ -52,7 +52,7 @@ export default function CompanyPanel({ id, data, act, onClose }: { id: string; d
         {c.booked && (
           <div className="ob-callbox">
             <Icon name="calendar" size={15} />
-            <span><b>{c.booked.cancelled ? 'Call cancelled' : c.booked.when ? `Call ${when(c.booked.when)}` : 'Call booked (no time yet)'}</b>{c.booked.who.length > 0 && ` with ${c.booked.who.join(', ')}`} · booked {c.booked.by === 'the calendar' ? 'in the calendar' : `by ${c.booked.by}`}</span>
+            <span><b>{c.booked.cancelled ? 'Call cancelled' : c.booked.when ? `Call ${when(c.booked.when)}` : 'Call booked (no time yet)'}</b>{c.booked.who.length > 0 && ` with ${c.booked.who.join(', ')}`} · booked {c.booked.by === 'the calendar' || c.booked.by === 'Calendly' ? `in ${c.booked.by}` : `by ${c.booked.by}`}</span>
             {c.callUrl && <a className="btn ghost sm" href={c.callUrl} target="_blank" rel="noreferrer">Call brief</a>}
             {c.result
               ? <Chip tone={c.result.what === 'going_ahead' ? 'good' : c.result.what === 'not_for_them' || c.result.what === 'not_now' ? 'muted' : 'brand'}>{CALL_RESULTS.find((r) => r.id === c.result!.what)?.label} ({c.result.by})</Chip>

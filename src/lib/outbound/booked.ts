@@ -31,6 +31,9 @@ export function whenWords(t: number): string {
 }
 const dayWords = (t: number) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Johannesburg', day: 'numeric', month: 'long' }).format(new Date(t));
 
+/** "in Calendly", "in the calendar", or "by" the person who said so on the B2B page. */
+export const bookedWhere = (by: string) => (by === 'the calendar' || by === 'Calendly' ? `in ${by}` : `by ${by}`);
+
 /** The page's "Call" field (YYYY-MM-DDTHH:MM, South African time) and back. */
 export const callAtOf = (t: number) => new Date(t + SAST).toISOString().slice(0, 16);
 export const timeOfCallAt = (v: string | undefined) => (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v || '') ? Date.parse(`${v}:00+02:00`) : 0);
@@ -135,7 +138,7 @@ export function bookedCard(c: Company, tenantId = currentTenantId(), now = Date.
         '',
         `${link(callUrl(c, tenantId, now), 'Open the call brief')} · ${link(viewUrl(c, tenantId, now), 'The research')}`,
       ].filter((x, i, all) => x || all[i - 1]).join('\n').slice(0, 3900),
-      footer: { text: `Booked ${b.by === 'the calendar' ? 'in the calendar' : `by ${b.by}`} · ${peopleOf(c.size) || 'size not known'}${c.city ? ` · ${c.city}` : ''}`.slice(0, 300) },
+      footer: { text: `Booked ${bookedWhere(b.by)} · ${peopleOf(c.size) || 'size not known'}${c.city ? ` · ${c.city}` : ''}`.slice(0, 300) },
     }],
     allowed_mentions: { parse: [], users: [...new Set([...(s.bot?.cheer || []), ...(s.bot?.brief || [])])].slice(0, 20) },
   };

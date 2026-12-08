@@ -1,8 +1,9 @@
 import { currentTenantId } from '@/lib/auth/tenantContext';
 import { safeReason } from '@/lib/engine/problems';
 import { mayRead } from './pages';
-import { calendarList, companies, domainOf, log, runState, saveCompany, saveRun, settings } from './store';
-import { markBooked } from './booked';
+import { calendarList, companies, log, runState, saveCompany, saveRun, settings } from './store';
+import { callAtOf, markBooked } from './booked';
+import { readCalendly } from './calendly';
 import type { Company } from './types';
 
 /* Calls booked with the team, found in the team's calendars.
@@ -16,8 +17,8 @@ import type { Company } from './types';
 const SAST = 2 * 3_600_000;
 const MAX_BYTES = 6_000_000;
 
-/** One event, as much as Thuso needs of it. */
-export interface CalEvent { uid: string; start: number; summary: string; cancelled: boolean; people: { name: string; email: string }[]; organizer: string; text: string }
+/** One event, as much as Thuso needs of it. `companyId`: the company our booking link named (Calendly). `from`: where it was read. */
+export interface CalEvent { uid: string; start: number; summary: string; cancelled: boolean; people: { name: string; email: string }[]; organizer: string; text: string; companyId?: string; from?: 'Calendly' }
 
 /** "Doe, Jane" stays one name: a colon or semicolon inside quotes is not the end. */
 function cut(line: string): { name: string; params: Record<string, string>; value: string } | null {
@@ -87,16 +88,26 @@ export function readCalendar(ics: string): CalEvent[] {
 /** Free email providers: a guest from one is only matched by their own address, never by the provider. */
 const FREE = /^(gmail|googlemail|yahoo|ymail|hotmail|outlook|live|msn|icloud|me|mac|aol|proton|protonmail|pm|mweb|telkomsa|vodamail|webmail|zoho|gmx|mail|rocketmail|lantic|absamail|iafrica|xsinet)\./i;
 
-/** Every address in the event: its guests, and those its text names (Calendly writes the booker's there). */
-function addresses(e: CalEvent, ours: Set<string>): { email: string; name: string }[] {
+/** Every address in the event that is not ours: its guests, whoever organised it, and those its text names (Calendly writes the booker's there).
+ *  Ours: our own addresses, and our company's domain (never a free mail provider's). */
+function addresses(e: CalEvent, ours: Set<string>, oursEmails: Set<string> = new Set()): { email: string; name: string }[] {
   const inText = [...e.text.matchAll(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi)].map((m) => ({ email: m[0].toLowerCase(), name: '' }));
-  const all = [...e.people, ...inText].filter((p) => p.email !== e.organizer && !ours.has(p.email.split('@')[1]));
+  const all = [...e.people, ...(e.organizer ? [{ name: '', email: e.organizer }] : []), ...inText].filter((p) => !oursEmails.has(p.email) && !ours.has(p.email.split('@')[1]));
   return all.filter((p, i) => all.findIndex((x) => x.email === p.email) === i);
 }
 
+/** Our own people in these events: the mailbox, Calendly's hosts, and whoever organises most of a calendar's events (its owner). */
+export function oursIn(events: CalEvent[], mailbox: string): { domains: Set<string>; emails: Set<string> } {
+  const count = new Map<string, number>();
+  for (const e of events) if (!e.from && e.organizer) count.set(e.organizer, (count.get(e.organizer) || 0) + 1);
+  const owner = [...count.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+  const emails = new Set([mailbox.toLowerCase(), owner, ...events.filter((e) => e.from === 'Calendly').map((e) => e.organizer)].filter((x) => x.includes('@')));
+  return { emails, domains: new Set([...emails].map((x) => x.split('@')[1]).filter((d) => d && !FREE.test(d))) };
+}
+
 /** The company we wrote to that this event is with, if any. */
-export function companyOf(e: CalEvent, list: Company[], ours: Set<string>): Company | null {
-  const people = addresses(e, ours);
+export function companyOf(e: CalEvent, list: Company[], ours: Set<string>, oursEmails: Set<string> = new Set()): Company | null {
+  const people = addresses(e, ours, oursEmails);
   if (!people.length) return null;
   const written = list.filter((c) => c.contactedAt && c.consent !== 'no' && c.stage !== 'rejected');
   for (const p of people) {
@@ -109,7 +120,7 @@ export function companyOf(e: CalEvent, list: Company[], ours: Set<string>): Comp
 }
 
 /** Who is coming, in words: their names (or addresses) from that company. */
-const comingFrom = (e: CalEvent, c: Company, ours: Set<string>) => addresses(e, ours)
+const comingFrom = (e: CalEvent, c: Company, ours: Set<string>, oursEmails: Set<string>) => addresses(e, ours, oursEmails)
   .filter((p) => p.email === c.contact.email.toLowerCase() || (c.domain && (p.email.endsWith(`@${c.domain}`) || p.email.endsWith(`.${c.domain}`))) || e.people.some((x) => x.email === p.email))
   .map((p) => (p.name && p.name.toLowerCase() !== p.email ? `${p.name} (${p.email})` : p.email)).slice(0, 6);
 
@@ -122,18 +133,25 @@ export const calendarWeb = { get: async (url: string): Promise<{ ok: boolean; st
 
 const busy = new Set<string>();
 
-/** Reads the calendars: a new call with a company we wrote to is a call booked; a moved or cancelled one is followed. */
+/** Reads Calendly and the calendars: a new call with a company we wrote to is a call booked; a moved or cancelled one is followed. */
 export async function checkCalendars(tenantId = currentTenantId(), now = Date.now()): Promise<number> {
   const s = settings(tenantId);
   const urls = calendarList(s.calendars);
   const run = runState(tenantId);
-  if (!urls.length) { if (run.calendar) { delete run.calendar; saveRun(tenantId); } return 0; }
+  if (!urls.length && !s.calendlyToken) { if (run.calendar) { delete run.calendar; saveRun(tenantId); } return 0; }
   if (busy.has(tenantId)) return 0;
   busy.add(tenantId);
   let found = 0;
   try {
     const problems: string[] = [];
     const events: CalEvent[] = [];
+    let scope = '';
+    if (s.calendlyToken) {
+      const r = await readCalendly(s.calendlyToken, s.bookingLink, now).catch((e) => ({ events: [] as CalEvent[], problem: `Calendly could not be read (${safeReason((e as Error).message)})`, scope: '' }));
+      events.push(...r.events);
+      if (r.problem) problems.push(r.problem);
+      scope = r.scope;
+    }
     for (const [i, url] of urls.entries()) {
       const name = urls.length > 1 ? `Calendar ${i + 1}` : 'The calendar';
       if (!mayRead(url)) { problems.push(`${name}'s address is not a public web address`); continue; }
@@ -146,36 +164,56 @@ export async function checkCalendars(tenantId = currentTenantId(), now = Date.no
         problems.push(`${name} could not be read (${safeReason((e as Error).message)})`);
       }
     }
-    // Our own addresses are never the company's: the mailbox's domain and whoever organised the event.
-    const ours = new Set([domainOf(s.smtpUser.split('@')[1] || ''), ...events.map((e) => e.organizer.split('@')[1] || '')].filter(Boolean));
+    // Our own people are never the company's.
+    const { domains: ours, emails: oursEmails } = oursIn(events, s.smtpUser);
     const list = companies(tenantId);
-    // From yesterday to three months on, soonest first.
-    const soon = events.filter((e) => e.start > now - 86_400_000 && e.start < now + 92 * 86_400_000).sort((a, b) => a.start - b.start);
-    for (const e of soon) {
-      const c = companyOf(e, list, ours);
+    // Each call's company: the one our booking link named, or a guest from a company we wrote to. Nothing else is kept.
+    const byCompany = new Map<string, { c: Company; evs: (CalEvent & { who: string[] })[] }>();
+    for (const e of events.filter((x) => x.start > now - 86_400_000 && x.start < now + 92 * 86_400_000)) {
+      const named = e.companyId ? list.find((x) => x.id === e.companyId && x.consent !== 'no' && x.stage !== 'rejected') : undefined;
+      const c = named || companyOf(e, list, ours, oursEmails);
       if (!c) continue;
-      const b = c.booked;
-      if (b && e.uid && b.uid === e.uid) {
-        // The same call: cancelled, or moved.
-        if (e.cancelled && !b.cancelledAt) {
-          b.cancelledAt = now;
-          if (c.stage === 'call_booked') c.stage = 'qualified';
-          saveCompany(c, tenantId);
-          log('system', 'info', `B2B: the call with ${c.name} was cancelled in the calendar.`);
-        } else if (!e.cancelled && Math.abs(e.start - b.when) >= 60_000) {
-          Object.assign(b, { movedFrom: b.when, when: e.start, askedAt: undefined, cancelledAt: undefined });
-          saveCompany(c, tenantId);
-          log('system', 'info', `B2B: the call with ${c.name} moved in the calendar.`);
-        }
+      const g = byCompany.get(c.id) || { c, evs: [] };
+      g.evs.push({ ...e, who: comingFrom(e, c, ours, oursEmails) });
+      byCompany.set(c.id, g);
+    }
+    const where = (e: CalEvent) => e.from || 'the calendar';
+    for (const { c, evs } of byCompany.values()) {
+      const live = evs.filter((e) => !e.cancelled && e.start >= now - 3_600_000).sort((a, b) => a.start - b.start);
+      const b = c.booked && !c.booked.cancelledAt ? c.booked : null;
+      const mine = b?.uid ? evs.find((e) => e.uid === b.uid) : undefined;
+      const moved = (to: CalEvent & { who: string[] }) => {
+        Object.assign(b!, { movedFrom: b!.when, when: to.start, uid: to.uid, askedAt: undefined, ...(to.who.length ? { who: to.who } : {}) });
+        c.callAt = callAtOf(to.start);
+        saveCompany(c, tenantId);
+        log('system', 'info', `B2B: the call with ${c.name} moved in ${where(to)}.`);
+      };
+      if (b && mine) {
+        // The same call, moved; or cancelled, unless it was moved to another time (Calendly cancels the old one and books a new one).
+        if (!mine.cancelled) { if (Math.abs(mine.start - b.when) >= 60_000) moved(mine); continue; }
+        const next = live.find((e) => e.uid !== b.uid);
+        if (next) { moved(next); continue; }
+        b.cancelledAt = now;
+        if (c.stage === 'call_booked') c.stage = 'qualified';
+        saveCompany(c, tenantId);
+        log('system', 'info', `B2B: the call with ${c.name} was cancelled in ${where(mine)}.`);
         continue;
       }
-      // A new one: not while another call with them is still to come, and never one already over.
-      if (e.cancelled || e.start < now - 3_600_000) continue;
-      if (b && !b.cancelledAt && (b.when > now || Math.abs(b.when - e.start) < 60_000)) continue;
-      markBooked(c, { when: e.start, who: comingFrom(e, c, ours), by: 'the calendar', uid: e.uid }, tenantId, now);
+      const e = live[0];
+      if (!e) continue;
+      // Said on the page first: the calendar gives it its time, and it is not cheered again.
+      if (b && !b.uid && (!b.when || b.when > now - 3_600_000)) {
+        Object.assign(b, { uid: e.uid, when: e.start, ...(e.who.length ? { who: e.who } : {}) });
+        c.callAt = callAtOf(e.start);
+        saveCompany(c, tenantId);
+        continue;
+      }
+      // A new one: not while another call with them is still to come (or the same call, without a calendar's name for it).
+      if (b && (b.when > now || Math.abs(b.when - e.start) < 60_000)) continue;
+      markBooked(c, { when: e.start, who: e.who, by: where(e), uid: e.uid }, tenantId, now);
       found++;
     }
-    run.calendar = { checkedAt: now, problem: problems.join('. '), events: events.length };
+    run.calendar = { checkedAt: now, problem: problems.join('. '), events: events.length, ...(scope ? { scope } : {}) };
     saveRun(tenantId);
     return found;
   } finally {
