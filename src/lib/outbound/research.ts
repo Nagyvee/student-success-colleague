@@ -3,7 +3,7 @@ import { getAcademyContext } from '@/lib/auth/accounts';
 import { parseCsv } from '@/lib/lms/sheet';
 import { ask, jsonOf, type Answer } from './ask';
 import { around, readPage, readSite } from './pages';
-import { generalAddress, REJECT_REASONS, type Candidate, type Company, type Fact, type IdealCompany, type OutboundSettings } from './types';
+import { CALL_RESULTS, generalAddress, REJECT_REASONS, type Candidate, type Company, type Fact, type IdealCompany, type OutboundSettings } from './types';
 import { avoidList, blankCompany, blockedReason, companies, domainOf, httpLink, ideals, nameKey, nid, runState, saveIdeals, saveRun, saveSettings, theirOwnSite, told } from './store';
 
 /* Finding companies that look like our ideal ones.
@@ -136,14 +136,27 @@ function wanted(s: OutboundSettings): string {
   ].filter(Boolean).join('\n');
 }
 
-/** What people said no and yes to lately: fewer and more like those. */
+/** What people said no and yes to lately, and what came of our emails and calls: fewer and more like those. */
 export function lessons(all: Company[]): string {
   const no = new Map<string, string[]>();
   for (const c of all.filter((x) => x.stage === 'rejected' && x.rejectReason).sort((a, b) => (b.decidedAt || 0) - (a.decidedAt || 0)).slice(0, 40)) no.set(c.rejectReason!, [...(no.get(c.rejectReason!) || []), c.name]);
   const yes = all.filter((x) => x.decidedAt && x.stage !== 'rejected' && x.stage !== 'found').sort((a, b) => (b.decidedAt || 0) - (a.decidedAt || 0)).slice(0, 12).map((x) => `${x.name}${x.sector ? ` (${x.sector})` : ''}`);
+  // What the companies themselves did: the strongest lesson there is.
+  const latest = (xs: Company[], n: number) => [...xs].sort((a, b) => (b.lastAt || b.updatedAt || 0) - (a.lastAt || a.updatedAt || 0)).slice(0, n);
+  const who = (x: Company) => { const sign = x.facts.find((f) => f.sign)?.sign; const about = [x.sector, sign && `sign: ${sign}`].filter(Boolean).join('; '); return `${x.name}${about ? ` (${about})` : ''}`; };
+  const cut = (t: string) => t.replace(/\s+/g, ' ').trim().slice(0, 140);
+  const lost = (x: Company) => x.stage === 'lost' && x.result && (x.result.what === 'not_now' || x.result.what === 'not_for_them');
+  const outcome = [
+    ['Became clients', latest(all.filter((x) => x.stage === 'won'), 10).map(who)],
+    ['Booked a call with us', latest(all.filter((x) => x.booked && !x.booked.cancelledAt && x.stage !== 'won' && !lost(x)), 10).map(who)],
+    ['Wrote back interested', latest(all.filter((x) => x.consent === 'yes' && !x.booked && (x.stage === 'talking' || x.stage === 'qualified')), 10).map(who)],
+    ['Said no to our email', latest(all.filter((x) => x.stage === 'lost' && /^said no/i.test(x.lostReason || '')), 10).map((x) => `${who(x)}${x.summary ? `: ${cut(x.summary)}` : ''}`)],
+    ['After a call, it went nowhere', latest(all.filter(lost), 10).map((x) => `${who(x)}: ${CALL_RESULTS.find((r) => r.id === x.result!.what)?.label}${x.result!.note ? `, ${cut(x.result!.note)}` : ''}`)],
+  ].filter(([, names]) => names.length).map(([label, names]) => `${label}: ${(names as string[]).join('; ')}.`);
   return [
     ...[...no].map(([why, names]) => `Our team said no to ${names.slice(0, 6).join(', ')}: ${why}.`),
     yes.length ? `Our team said yes to ${yes.join(', ')}.` : '',
+    ...(outcome.length ? ["What came of our emails and calls. Find more like the companies that wrote back, booked a call or became clients. One company's no is not a rule: steer away from a kind of company only when several said no for the same reason.", ...outcome] : []),
   ].filter(Boolean).join('\n');
 }
 

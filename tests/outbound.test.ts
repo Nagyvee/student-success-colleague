@@ -697,6 +697,10 @@ test('yes: they get what was offered; ready: the booking link, and "a client I g
   assert.equal(await m.out.handleReply(c, { text: 'Yes please send it', subject: 'Re: A report', messageId: '<in1>' }), 'yes');
   assert.equal(c.consent, 'yes');
   assert.equal(c.stage, 'talking');
+  // Every answer reaches the team, with what Thuso did about it.
+  assert.equal(posts.length, 1);
+  assert.match(posts[0].content!, /^\*\*Fast Freight\*\* answered: Wants the report\nOur answer waits for a person to read it before it goes\. It is on the B2B page: <https:\/\/[^>]+\/outbound>$/);
+  posts.length = 0;
   const r = c.thread.at(-1)!;
   assert.equal(r.status, 'draft');
   assert.deepEqual(r.magnets, ['mg_report']);
@@ -713,7 +717,8 @@ test('yes: they get what was offered; ready: the booking link, and "a client I g
   assert.match(posts[0].content!, /A client I got you, Thabile:\*\* Fast Freight is ready for a call/);
   assert.match(posts[0].embeds![0].description, /\*\*People:\*\* about 12/);
   await m.out.handleReply(c, { text: 'Thanks', messageId: '<in3>' });
-  assert.equal(posts.length, 1, 'told once');
+  assert.equal(posts.filter((p) => /A client I got you/.test(p.content || '')).length, 1, 'told once');
+  assert.match(posts.at(-1)!.content!, /^\*\*Fast Freight\*\* answered: 12 planners, January\n/, 'later answers are one line');
   assert.equal(await m.out.handleReply(c, { text: 'Thanks', messageId: '<in3>' }), 'other', 'the same email twice is one');
 }));
 
@@ -723,6 +728,8 @@ test('no means never: in words, in a clear "no thanks", by the link; and one tha
   assert.equal(asked.length, 0, 'no AI needed');
   assert.equal(c.consent, 'no');
   assert.equal(c.stage, 'lost');
+  assert.match(posts.at(-1)!.content!, /^\*\*Fast Freight\*\* answered: They said no: "No thank you\."\nThuso never writes to them again\./);
+  assert.match(m.re.lessons(m.st.companies()), /Said no to our email: Fast Freight: They said no: "No thank you\."\./, 'the search learns from it');
   for (const k of ['first', 'reply', 'nurture'] as const) assert.match(m.out.mayNotWrite(c, k), /asked us not to write/);
   for (const t of ['no', 'Stop', 'Not interested, thanks', 'Please remove us from your list']) assert.ok(m.out.clearNo(t), t);
   for (const t of ['No problem, please send it', 'Not sure yet, tell me more', 'Stop by on Tuesday?', 'Yes']) assert.ok(!m.out.clearNo(t), t);
@@ -774,6 +781,21 @@ test('what people said no to is learnt from; the settings keep secrets; a formul
   m.out.reject(c, 'Too big', 'Nigel');
   m.out.approve(company({ name: 'Nice Co', domain: 'nice.co.za', sector: 'Retail' }), 'Nigel');
   assert.match(m.re.lessons(m.st.companies()), /said no to Huge Co: Too big\.\nOur team said yes to Nice Co \(Retail\)/);
+  assert.doesNotMatch(m.re.lessons(m.st.companies()), /What came of/, 'nothing yet');
+  // What the companies did teaches more than what the team ticked.
+  const sign = [{ text: 'Hiring 6 juniors', url: 'https://x.example/jobs', sign: 'Hiring juniors' }];
+  company({ name: 'Client Co', domain: 'client.co.za', sector: 'Logistics', facts: sign, stage: 'won' });
+  company({ name: 'Call Co', domain: 'call.co.za', sector: 'Retail', stage: 'call_booked', booked: { at: 1, when: 2, who: [], by: 'Calendly' } });
+  company({ name: 'Keen Co', domain: 'keen.co.za', stage: 'talking', consent: 'yes' });
+  company({ name: 'Gone Co', domain: 'gone.co.za', sector: 'Mining', stage: 'lost', lostReason: 'Not for them, after the call on Monday', booked: { at: 1, when: 2, who: [], by: 'Calendly' }, result: { at: 3, by: 'Pritchard', what: 'not_for_them', note: 'They train in-house' } });
+  company({ name: 'Quiet Co', domain: 'quiet.co.za', stage: 'lost', lostReason: 'No answer' });
+  const l = m.re.lessons(m.st.companies());
+  assert.match(l, /\nWhat came of our emails and calls\. Find more like/);
+  assert.match(l, /\nBecame clients: Client Co \(Logistics; sign: Hiring juniors\)\./);
+  assert.match(l, /\nBooked a call with us: Call Co \(Retail\)\./);
+  assert.match(l, /\nWrote back interested: Keen Co\./);
+  assert.match(l, /\nAfter a call, it went nowhere: Gone Co \(Mining\): Not for them, They train in-house\./);
+  assert.doesNotMatch(l, /Quiet Co/, 'no answer teaches nothing');
   assert.equal(m.st.publicSettings().smtpPass, '••••pw');
   m.st.saveSettings({ smtpPass: '••••pw', discordWebhook: '••••/b2b' });
   assert.equal(m.st.settings().smtpPass, 'pw');

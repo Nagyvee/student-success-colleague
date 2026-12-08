@@ -394,6 +394,15 @@ const word = (v: unknown, max = 160) => (typeof v === 'string' || typeof v === '
 /** Ready for a call: they asked for one, or we know what they need and for how many or when. */
 export const isQualified = (said: Qualified, intent?: string) => intent === 'call' || Boolean(said.need && (said.people || said.timing));
 
+/** Words for a Discord line: on one line, and never read as formatting. */
+const md = (t: string, max: number) => t.replace(/\s+/g, ' ').trim().slice(0, max).replace(/[\\*_~`|[\]<>]/g, '\\$&');
+
+/** Every answer reaches the team in the B2B channel: who, what they said, and what Thuso did about it. */
+async function tellTeam(c: Company, r: { from?: string }, said: string, did: string, tenantId: string): Promise<void> {
+  const by = r.from?.startsWith('phone call') ? `, on a ${r.from}` : '';
+  await postNote(`**${md(c.name, 120)}** answered${by}: ${md(said, 300) || 'see the B2B page'}\n${did} It is on the B2B page: <${publicUrl(tenantId).replace(/\/$/, '')}/outbound>`, tenantId).catch(() => false);
+}
+
 /** They wrote back. */
 export async function handleReply(c: Company, r: { text: string; subject?: string; from?: string; messageId?: string; at?: number }, tenantId = currentTenantId()): Promise<Intent> {
   const at = r.at || Date.now();
@@ -401,7 +410,13 @@ export async function handleReply(c: Company, r: { text: string; subject?: strin
   c.thread = [...c.thread.filter((m) => !(m.kind === 'nurture' && (m.status === 'draft' || m.status === 'ready'))), { id: nid('m'), who: 'them', kind: 'in', subject: word(r.subject, 160), text: r.text.slice(0, 4000), at, status: 'in', messageId: r.messageId, by: r.from }];
   c.lastAt = at;
   saveCompany(c);
-  if (clearNo(r.text)) { stopFor(c, 'said no'); return 'no'; }
+  if (clearNo(r.text)) {
+    // Their own words, so the search learns what was said no to.
+    c.summary = word(`They said no: "${r.text.split('\n').map((x) => x.trim()).filter(Boolean)[0] || ''}"`, 240);
+    stopFor(c, 'said no');
+    await tellTeam(c, r, c.summary, 'Thuso never writes to them again.', tenantId);
+    return 'no';
+  }
   const s = told(tenantId);
   const open = offerOf(c);
   const gifts = s.magnets.filter((x) => x.on && x.link);
@@ -422,24 +437,39 @@ export async function handleReply(c: Company, r: { text: string; subject?: strin
     return 'other';
   }
   const intent = j.intent as Intent;
-  if (intent === 'no') { c.summary = word(j.summary); stopFor(c, 'said no'); return 'no'; }
+  if (intent === 'no') {
+    c.summary = word(j.summary, 240) || 'They said no.';
+    stopFor(c, 'said no');
+    await tellTeam(c, r, c.summary, 'Thuso never writes to them again.', tenantId);
+    return 'no';
+  }
   const said = (j.said || {}) as Record<string, unknown>;
   for (const k of ['need', 'people', 'budget', 'timing', 'decider'] as const) { const v = word(said[k]); if (v && !/^(unknown|n\/?a|none|not (said|known|given))$/i.test(v)) c.said[k] = v; }
   c.summary = word(j.summary, 240) || c.summary;
   if (intent === 'yes' || intent === 'call' || intent === 'later') c.consent = 'yes';
   const qualified = isQualified(c.said, intent);
   const text = cleanText(String(j.reply || ''));
+  let ours: Message | null = null;
   if (text && intent !== 'other') {
     const ids = (Array.isArray(j.magnets) ? j.magnets : []).map(String).filter((id) => id === 'booking' || gifts.some((x) => x.id === id));
     // A yes always gets what was offered; someone ready always gets the booking link.
     if (intent === 'yes' && open?.link && !c.thread.some((m) => m.magnets?.includes(open.id))) ids.push(open.id);
     if (qualified) ids.push('booking');
-    c.thread.push(newMessage({ kind: 'reply', subject: `Re: ${r.subject || c.thread.find((m) => m.kind === 'first')?.subject || c.name}`.replace(/^Re: re:/i, 'Re:'), text, magnets: [...new Set(ids)], status: s.checkReplies || draftProblems('x', text, 'reply').length ? 'draft' : 'ready' }));
+    ours = newMessage({ kind: 'reply', subject: `Re: ${r.subject || c.thread.find((m) => m.kind === 'first')?.subject || c.name}`.replace(/^Re: re:/i, 'Re:'), text, magnets: [...new Set(ids)], status: s.checkReplies || draftProblems('x', text, 'reply').length ? 'draft' : 'ready' });
+    c.thread.push(ours);
   }
   const ahead = ['qualified', 'call_booked', 'won'].includes(c.stage);
   const news = qualified && !c.toldAt;
   setStage(c, ahead ? c.stage : qualified ? 'qualified' : 'talking', qualified && !c.qualifiedAt ? { qualifiedAt: at } : {});
   if (news && (await postHandover(c, tenantId))) { c.toldAt = Date.now(); saveCompany(c); }
+  // The handover card already says it all; any other answer is one line.
+  else {
+    const did = intent === 'other' ? 'Thuso could not tell what they meant, so nothing was sent: a person should read it.'
+      : !ours ? 'No answer from us was needed.'
+      : ours.status === 'draft' ? 'Our answer waits for a person to read it before it goes.'
+      : settings(tenantId).sendingOn ? "Thuso's answer goes out by itself." : 'Our answer is ready, and goes once Sending is on.';
+    await tellTeam(c, r, word(j.summary, 240), did, tenantId);
+  }
   log('system', 'lms', `B2B: ${c.name} answered (${intent.replace('_', ' ')})${qualified ? ': ready for a call' : ''}.`);
   return intent;
 }
