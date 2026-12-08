@@ -133,6 +133,12 @@ export interface Company {
   bbbee?: { level: string; expires: string; url: string };
   /** No answer to the first email: who called, and what came of it. */
   call?: CallState;
+  /** A call with the team is booked: when, who is coming, and what Thuso has done about it. */
+  booked?: Booking;
+  /** What the team needs for that call, written by Thuso when it was booked. */
+  brief?: CallBrief;
+  /** What came of the call, from whoever was on it. */
+  result?: CallResult;
   notes: string;
   said: Qualified;
   summary: string;
@@ -160,6 +166,24 @@ export const CALL_OUTCOMES: { id: CallOutcome; label: string }[] = [
 ];
 /** No answer to the one email: a person calls. `due`: from when (again, after no answer). `done`: off the list, and why. */
 export interface CallState { tries: number; due?: number; last?: { at: number; by: string; outcome: CallOutcome; note: string }; done?: string }
+
+/** A call booked with the team. `when`: the time of the call. `by`: the calendar, or the person who said so. `uid`: the
+ *  calendar's own name for it (to follow a move or a cancellation). The rest: when Thuso told the team, and asked how it went. */
+export interface Booking { at: number; when: number; who: string[]; by: string; uid?: string; cheeredAt?: number; askedAt?: number; movedFrom?: number; cancelledAt?: number; briefTries?: number }
+
+/** Thuso's notes for the people on the call (only from what we know about them, never invented). */
+export interface CallBrief { at: number; goal: string; opener: string; agenda: string[]; learn: string[]; offer: string; worries: { they: string; we: string }[]; avoid: string[]; next: string }
+
+/** What came of a call. */
+export type CallResultKind = 'going_ahead' | 'next_step' | 'not_now' | 'not_for_them' | 'no_show';
+export const CALL_RESULTS: { id: CallResultKind; label: string; hint: string }[] = [
+  { id: 'going_ahead', label: 'Going ahead', hint: 'They want to start: a client' },
+  { id: 'next_step', label: 'Next step agreed', hint: 'A proposal, another meeting or someone else to talk to' },
+  { id: 'not_now', label: 'Not now', hint: 'Interested, but later' },
+  { id: 'not_for_them', label: 'Not for them', hint: 'They said no' },
+  { id: 'no_show', label: 'They did not come', hint: 'Book it again' },
+];
+export interface CallResult { at: number; by: string; what: CallResultKind; note?: string }
 
 /** Something free we can give. `open`: what the first email offers. `yes`: sent once they are interested. */
 export interface Magnet { id: string; name: string; about: string; link: string; when: 'open' | 'yes'; on: boolean }
@@ -201,6 +225,12 @@ export interface OutboundSettings {
   askWho: string;
   /** What Thuso learnt from the bot token and the webhook (set by Thuso, never typed). */
   bot?: DiscordBot;
+  /** The calendars calls are booked into: their secret iCal addresses, one per line. A booking from a company we wrote to is found there. */
+  calendars: string;
+  /** Who is cheered when a call is booked (Discord usernames or IDs, comma-separated). */
+  cheerWho: string;
+  /** Who is on the calls: tagged with the call brief, and asked how it went (Discord usernames or IDs). */
+  briefWho: string;
   sendingOn: boolean;
   checkFirst: boolean;
   checkReplies: boolean;
@@ -234,6 +264,9 @@ export interface DiscordBot {
   /** Discord user IDs of the people who may tick (from askWho), and the names that were not found. */
   who: string[];
   notFound: string[];
+  /** Discord user IDs of the people cheered when a call is booked, and of the people on the calls. */
+  cheer?: string[];
+  brief?: string[];
   /** In the server, and Discord sends the ticks to Thuso. */
   inServer: boolean;
   endpoint: boolean;
@@ -275,6 +308,8 @@ export interface RunState {
   askPostedDay?: string;
   askTriedAt?: number;
   askDone?: { day: string; lines: string[] };
+  /** The calendars: when they were last read, and what was wrong, in words. */
+  calendar?: { checkedAt: number; problem: string; events: number };
   lastSendAt: number;
   /** The mailbox refused: nothing is sent before this. */
   pausedUntil?: number;

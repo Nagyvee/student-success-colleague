@@ -8,13 +8,15 @@ import { safeReason } from '@/lib/engine/problems';
 import { aiReady } from '@/lib/outbound/ask';
 import { postTest } from '@/lib/outbound/discord';
 import { botTest, connectBot, endpointUrl, inviteUrl, waiting } from '@/lib/outbound/ask-discord';
-import { approve, compose, draftFirst, draftProblems, isBackup, mailer, mayNotWrite, notFit, officeHours, reject, sendMessage, sendingBlocked, stopFor } from '@/lib/outbound/outreach';
+import { approve, compose, draftFirst, draftProblems, isBackup, mailer, mayNotWrite, notFit, officeHours, reject, sendMessage, sendingBlocked, stopFor, viewUrl } from '@/lib/outbound/outreach';
+import { callUrl, markBooked, noteResult, timeOfCallAt } from '@/lib/outbound/booked';
+import { checkCalendars } from '@/lib/outbound/calendar';
 import { addIdeals, isRejectReason, learnIdeals } from '@/lib/outbound/research';
 import { findNow, researchBlocked } from '@/lib/outbound/run';
-import { CALL_OUTCOMES, PIPELINE, REJECT_REASONS, STAGE_LABEL, ownerOf, type Company, type Stage } from '@/lib/outbound/types';
+import { CALL_OUTCOMES, CALL_RESULTS, PIPELINE, REJECT_REASONS, STAGE_LABEL, ownerOf, type Company, type Stage } from '@/lib/outbound/types';
 import { callBrief, dueCalls, noteCall } from '@/lib/outbound/calls';
 import { WATCH_USD, watched } from '@/lib/outbound/watch';
-import { askReady, blankCompany, blockedReason, companies, domainOf, getCompany, httpLink, ideals, log, missingForResearch, missingForSending, publicSettings, room, runState, sastDay, saveCompany, saveIdeals, saveSettings, setStage, settings, spend, usdEach } from '@/lib/outbound/store';
+import { askReady, blankCompany, blockedReason, calendarList, companies, domainOf, getCompany, httpLink, ideals, log, missingForResearch, missingForSending, publicSettings, room, runState, sastDay, saveCompany, saveIdeals, saveSettings, setStage, settings, spend, usdEach } from '@/lib/outbound/store';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -33,6 +35,7 @@ const row = (c: Company) => ({
   contact: c.contact, stage: c.stage, from: c.from, foundAt: c.foundAt, listedOn: c.listedOn, consent: c.consent, rejectReason: c.rejectReason || '', lostReason: c.lostReason || '', decidedBy: c.decidedBy || '', contactedAt: c.contactedAt || 0, lastAt: c.lastAt || 0, callAt: c.callAt || '', value: c.value || '', owner: c.owner || '', summary: c.summary, said: c.said,
   drafts: c.thread.filter((m) => m.status === 'draft').length, ready: c.thread.filter((m) => m.status === 'ready').length, failed: c.thread.find((m) => m.status === 'failed')?.error || '', answered: c.thread.some((m) => m.who === 'them'),
   bbbee: c.bbbee || null, call: c.call || null,
+  booked: c.booked ? { when: c.booked.when, by: c.booked.by, who: c.booked.who, cancelled: Boolean(c.booked.cancelledAt) } : null, result: c.result || null,
 });
 export type CompanyRow = ReturnType<typeof row>;
 
@@ -60,6 +63,8 @@ function overview(manager: boolean) {
     // No answer to our email: who to call, with what to say.
     calls: dueCalls().slice(0, 60).map((c) => ({ ...row(c), brief: callBrief(c) })),
     callAfterDays: s.callAfterDays,
+    // Calls booked: the calendars Thuso reads, and when it last did.
+    booked: { calendars: calendarList(s.calendars).length, checkedAt: run.calendar?.checkedAt || 0, problem: run.calendar?.problem || '', events: run.calendar?.events || 0 },
     // The day's first emails, asked about in Discord with lists to tick.
     ask: { ready: askReady(s), hour: s.askHour, waiting: waiting().length, invite: s.bot?.appId ? inviteUrl(s.bot) : '', endpoint: endpointUrl(), problem: s.discordBot ? s.bot?.problem || (s.bot ? '' : 'Save again to connect the bot.') : '' },
     // The weekly look at the team's own companies.
@@ -79,6 +84,7 @@ export type Overview = ReturnType<typeof overview>;
 function detail(c: Company) {
   return {
     ...row(c), notes: c.notes, why: mayNotWrite(c, c.thread.some((m) => m.who === 'them') ? 'reply' : c.consent === 'yes' ? 'nurture' : 'first'),
+    callUrl: c.booked ? callUrl(c) : '', researchUrl: viewUrl(c),
     thread: c.thread.map((m) => ({ ...m, problems: m.status === 'draft' ? draftProblems(m.subject, m.text, m.kind) : [], full: m.who === 'us' ? compose(c, m).text : m.text })),
   };
 }
@@ -122,17 +128,24 @@ export async function POST(req: Request) {
     switch (action) {
       case 'saveSettings': {
         const was = settings();
-        const before = { bot: was.discordBot, hook: was.discordWebhook, who: was.askWho, ok: !was.bot?.problem && Boolean(was.bot) };
+        const before = { bot: was.discordBot, hook: was.discordWebhook, who: `${was.askWho}|${was.cheerWho}|${was.briefWho}`, ok: !was.bot?.problem && Boolean(was.bot), cal: was.calendars };
         const next = saveSettings((b.settings || {}) as Record<string, unknown>);
+        // The calendars: read now, so a wrong address is said at once.
+        let cal = '';
+        if (next.calendars && next.calendars !== before.cal) {
+          const n = await checkCalendars().catch(() => 0);
+          const r = runState().calendar;
+          cal = r?.problem ? ` Calendars: ${r.problem}.` : ` Calendars read (${r?.events || 0} events)${n ? `: ${n} ${n === 1 ? 'call' : 'calls'} booked with companies we wrote to` : ''}. Thuso looks again every ten minutes.`;
+        }
         // The Discord bot: what it is, where it posts, who may tick, and Discord told where to send the ticks.
         let bot = '';
-        if (next.discordBot && (next.discordBot !== before.bot || next.discordWebhook !== before.hook || next.askWho !== before.who || !before.ok)) {
+        if (next.discordBot && (next.discordBot !== before.bot || next.discordWebhook !== before.hook || `${next.askWho}|${next.cheerWho}|${next.briefWho}` !== before.who || !before.ok)) {
           const r = await connectBot().catch(() => null);
           bot = !r ? ' The Discord bot could not be checked: save again in a minute.' : r.problem ? ` Discord bot: ${r.problem}` : ` Discord bot connected: each weekday at ${String(next.askHour).padStart(2, '0')}:00 it asks in the B2B channel which first emails may go.`;
         } else if (!next.discordBot && before.bot) await connectBot();
         if (next.researchOn) { const m = missingForResearch(next); if (m.length) { saveSettings({ researchOn: false }); return bad(`Daily research stays off: tell Thuso ${m.join(' and ')} first.`); } }
         if (next.sendingOn) { const m = missingForSending(next); if (m.length) { saveSettings({ sendingOn: false }); return bad(`Saved, but sending stays off. Still missing: ${m.join(', ')}.`); } }
-        return NextResponse.json({ ok: true, detail: `Saved.${bot}` });
+        return NextResponse.json({ ok: true, detail: `Saved.${bot}${cal}` });
       }
       case 'importIdeals': {
         const r = addIdeals(str(b.text, 400_000));
@@ -197,6 +210,12 @@ export async function POST(req: Request) {
         if (c.consent === 'no' && to !== 'lost') return bad('They asked us not to write, so they stay closed.');
         // Contacted is what sending does; it is never set by hand from before that.
         if (to === 'contacted' && !c.contactedAt) return bad('It moves to Contacted when the first email goes.');
+        // A call booked by hand is cheered too, with its brief (the time from the Call field, when there is one).
+        if (to === 'call_booked' && c.stage !== 'call_booked' && !(c.booked && !c.booked.cancelledAt && c.booked.when > Date.now())) {
+          markBooked(c, { when: timeOfCallAt(c.callAt), who: [], by });
+          log('system', 'info', `B2B: ${by} moved ${c.name} to ${STAGE_LABEL[to]}.`);
+          return NextResponse.json({ ok: true, detail: 'Booked. The team is told in the B2B channel, with the call brief.' });
+        }
         setStage(c, to, { ...(to === 'lost' ? { lostReason: str(b.reason, 120) || c.lostReason || 'Closed by the team' } : {}), ...(to === 'qualified' && !c.qualifiedAt ? { qualifiedAt: Date.now() } : {}) });
         log('system', 'info', `B2B: ${by} moved ${c.name} to ${STAGE_LABEL[to]}.`);
         return NextResponse.json({ ok: true });
@@ -207,7 +226,16 @@ export async function POST(req: Request) {
         if (b.notes !== undefined) c.notes = str(b.notes, 4000);
         if (b.owner !== undefined) c.owner = str(b.owner, 80);
         if (b.value !== undefined) c.value = str(b.value, 60);
-        if (b.callAt !== undefined) c.callAt = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(str(b.callAt, 20)) ? str(b.callAt, 20) : '';
+        if (b.callAt !== undefined) {
+          const was = c.callAt || '';
+          c.callAt = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(str(b.callAt, 20)) ? str(b.callAt, 20) : '';
+          const at = timeOfCallAt(c.callAt);
+          // A call time given: a call booked (cheered once), or the booked one moved.
+          if (at && c.callAt !== was) {
+            if (c.booked && !c.booked.cancelledAt && !c.result) Object.assign(c.booked, { movedFrom: c.booked.when || undefined, when: at, askedAt: undefined });
+            else if (['contacted', 'talking', 'qualified'].includes(c.stage) && at > Date.now()) markBooked(c, { when: at, who: [], by });
+          }
+        }
         if (b.contact && typeof b.contact === 'object') {
           const x = b.contact as Record<string, unknown>;
           const email = str(x.email, 120).toLowerCase();
@@ -238,6 +266,13 @@ export async function POST(req: Request) {
         if (Array.isArray(b.magnets)) { const ok = new Set([...settings().magnets.map((x) => x.id), 'booking']); m.magnets = b.magnets.map(String).filter((x) => ok.has(x)); }
         saveCompany(c);
         return NextResponse.json({ ok: true, detail: 'Saved.' });
+      }
+      case 'callResult': {
+        const c = pick();
+        const what = CALL_RESULTS.find((r) => r.id === str(b.what, 20));
+        if (!c || !c.booked || !what) return bad('No such call.');
+        noteResult(c, what.id, by);
+        return NextResponse.json({ ok: true, detail: `${what.label}. Saved.` });
       }
       case 'rewrite': {
         const c = pick();

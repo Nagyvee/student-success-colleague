@@ -3,6 +3,7 @@ import { listTenantIds } from '@/lib/auth/accounts';
 import { withTenant } from '@/lib/auth/tenantContext';
 import { bootReady } from '@/lib/engine/automation';
 import { onInteraction, signedByDiscord, type Interaction } from '@/lib/outbound/ask-discord';
+import { onCallResult } from '@/lib/outbound/booked';
 import { settings } from '@/lib/outbound/store';
 
 export const dynamic = 'force-dynamic';
@@ -29,6 +30,7 @@ export async function POST(req: Request) {
   return withTenant(tenantId, () => {
     const key = settings(tenantId).bot?.publicKey || '';
     if (!signedByDiscord(key, signature, timestamp, body) || Math.abs(Date.now() / 1000 - Number(timestamp)) > 300) return no();
-    return NextResponse.json(onInteraction(i, tenantId));
+    // How a call went, or the day's first emails.
+    return NextResponse.json(String(i.data?.custom_id || '').startsWith('b2b:call:') && i.type === 3 ? onCallResult(i, tenantId) : onInteraction(i, tenantId));
   });
 }

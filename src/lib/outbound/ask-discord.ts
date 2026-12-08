@@ -2,6 +2,7 @@ import { createPublicKey, verify } from 'node:crypto';
 import { currentTenantId } from '@/lib/auth/tenantContext';
 import { publicUrl } from '@/lib/engine/store';
 import { discordUserId, isDiscordHook } from '@/lib/nurture/qualify';
+import { postBody } from './discord';
 import { MAX_TRIES, draftProblems, isBackup, mayNotWrite, notFit, reject, sendingBlocked, viewUrl } from './outreach';
 import { askReady, companies, getCompany, isWeekday, log, runState, saveBot, saveCompany, saveRun, sastDay, sastHour, settings } from './store';
 import { onList, peopleOf, type Company, type DiscordBot } from './types';
@@ -26,9 +27,9 @@ const PERMISSIONS = 1024 + 2048 + 16384 + 65536;
 const MOST = 15;
 
 // Text from the web never formats our message or pings anyone.
-const plain = (t: string, max = 200) => t.replace(/[*_~`|<>[\]()@#]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
-const link = (url: string, words: string) => `[${words}](${url.replace(/\(/g, '%28').replace(/\)/g, '%29').replace(/\s/g, '%20')})`;
-const page = (tenantId: string) => `${publicUrl(tenantId).replace(/\/$/, '')}/outbound`;
+export const plain = (t: string, max = 200) => t.replace(/[*_~`|<>[\]()@#]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+export const link = (url: string, words: string) => `[${words}](${url.replace(/\(/g, '%28').replace(/\)/g, '%29').replace(/\s/g, '%20')})`;
+export const page = (tenantId: string) => `${publicUrl(tenantId).replace(/\/$/, '')}/outbound`;
 
 async function call<T>(token: string, path: string, o: { method?: string; body?: unknown; tenantId?: string } = {}): Promise<{ ok: boolean; status: number; json: T | null }> {
   const res = await fetch(`${API}${path}`, {
@@ -73,24 +74,33 @@ export async function connectBot(tenantId = currentTenantId(), now = Date.now())
   bot.inServer = (await call(token, `/channels/${bot.channelId}`, { tenantId })).ok;
   // In the server, but the channel is private: it has to be let in, not invited again.
   const hidden = !bot.inServer && (await call(token, `/guilds/${bot.guildId}`, { tenantId })).ok;
-  // The people who may tick: an ID as it is, a name found in the server.
-  for (const raw of s.askWho.split(/[,;\n]+/).map((x) => x.trim().replace(/^@/, '')).filter(Boolean).slice(0, 10)) {
-    const id = discordUserId(raw);
-    if (id) { bot.who.push(id); continue; }
-    if (!bot.inServer) { bot.notFound.push(raw); continue; }
-    const r = await call<{ user?: { id?: string; username?: string; global_name?: string }; nick?: string }[]>(token, `/guilds/${bot.guildId}/members/search?query=${encodeURIComponent(raw.slice(0, 40))}&limit=10`, { tenantId });
-    const all = Array.isArray(r.json) ? r.json : [];
-    const same = all.filter((x) => [x.user?.username, x.user?.global_name, x.nick].some((n) => (n || '').toLowerCase() === raw.toLowerCase()));
-    const pick = same.length === 1 ? same[0] : all.length === 1 ? all[0] : null;
-    if (pick?.user?.id) bot.who.push(String(pick.user.id)); else bot.notFound.push(raw);
-  }
+  // The people who may tick, who is cheered for a call booked, and who is on the calls: an ID as it is, a name found in the server.
+  const found = new Map<string, string>();
+  const people = async (list: string): Promise<string[]> => {
+    const ids: string[] = [];
+    for (const raw of list.split(/[,;\n]+/).map((x) => x.trim().replace(/^@/, '')).filter(Boolean).slice(0, 10)) {
+      const key = raw.toLowerCase();
+      const id = discordUserId(raw) || found.get(key) || '';
+      if (id) { ids.push(id); continue; }
+      if (!bot.inServer) { if (!bot.notFound.includes(raw)) bot.notFound.push(raw); continue; }
+      const r = await call<{ user?: { id?: string; username?: string; global_name?: string }; nick?: string }[]>(token, `/guilds/${bot.guildId}/members/search?query=${encodeURIComponent(raw.slice(0, 40))}&limit=10`, { tenantId });
+      const all = Array.isArray(r.json) ? r.json : [];
+      const same = all.filter((x) => [x.user?.username, x.user?.global_name, x.nick].some((n) => (n || '').toLowerCase() === key));
+      const pick = same.length === 1 ? same[0] : all.length === 1 ? all[0] : null;
+      if (pick?.user?.id) { found.set(key, String(pick.user.id)); ids.push(String(pick.user.id)); } else if (!bot.notFound.includes(raw)) bot.notFound.push(raw);
+    }
+    return [...new Set(ids)];
+  };
+  bot.who = await people(s.askWho);
+  bot.cheer = await people(s.cheerWho);
+  bot.brief = await people(s.briefWho);
   const ep = await call(token, '/applications/@me', { method: 'PATCH', body: { interactions_endpoint_url: endpointUrl(tenantId) }, tenantId });
   bot.endpoint = ep.ok;
   return done(
     hidden ? `${bot.name} is in your server but cannot see the B2B channel (it is private). In Discord: the channel's settings → Permissions → Add members or roles → ${bot.name}, allow View Channel, Send Messages and Embed Links. Then save here again.`
       : !bot.inServer ? `Add ${bot.name} to your server: open the invite link, choose the server, press Authorise, then save here again.`
       : !bot.endpoint ? `Discord could not reach Thuso to send the ticks. In the Discord Developer Portal → your app → General Information, set the Interactions Endpoint URL to ${endpointUrl(tenantId)}, then save here again.`
-        : bot.notFound.length ? `Not found in the server: ${bot.notFound.join(', ')}. Write their Discord username (or ID). Until then only the ones found may tick${bot.who.length ? '' : ', so nobody can'}.`
+        : bot.notFound.length ? `Not found in the server: ${bot.notFound.join(', ')}. Write their Discord username (or ID). Until then they are not tagged${s.askWho.trim() ? `, and only the ones found may tick${bot.who.length ? '' : ', so nobody can'}` : ''}.`
           : '',
   );
 }
@@ -190,6 +200,13 @@ async function botPost(tenantId: string, body: Record<string, unknown>): Promise
   return { ok: r.ok, status: r.status };
 }
 
+/** To the B2B channel: as the bot when it is connected (it can be answered and can tag people), otherwise by the webhook. */
+export async function toChannel(tenantId: string, body: Record<string, unknown>): Promise<boolean> {
+  if (askReady(settings(tenantId))) return (await botPost(tenantId, body)).ok;
+  const { components: _no, ...rest } = body;
+  return postBody(rest, tenantId);
+}
+
 /** A test from the bot: it can post here, with something to tick. */
 export async function botTest(tenantId = currentTenantId()): Promise<boolean> {
   return (await botPost(tenantId, { content: 'Test from Thuso: the B2B companies will be asked about here, with lists to tick. Nothing to do.', allowed_mentions: { parse: [] } })).ok;
@@ -230,7 +247,7 @@ export interface Interaction {
   user?: { id?: string; username?: string; global_name?: string | null };
 }
 
-const quiet = (text: string) => ({ type: 4, data: { content: text.slice(0, 1900), flags: 64, allowed_mentions: { parse: [] } } });
+export const quiet = (text: string) => ({ type: 4, data: { content: text.slice(0, 1900), flags: 64, allowed_mentions: { parse: [] } } });
 
 /** Someone ticked: the same as OK (or No) on the B2B page. The message is updated to what is still waiting. */
 export function onInteraction(i: Interaction, tenantId = currentTenantId(), now = Date.now()): Record<string, unknown> {

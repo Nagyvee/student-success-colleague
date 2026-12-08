@@ -142,13 +142,13 @@ export function cleanText(t: string): string {
 }
 
 const offerOf = (c: Company): Magnet | null => { const s = told(); const open = s.magnets.filter((m) => m.on && m.when === 'open'); return open.find((m) => m.id === c.magnetId) || open[0] || null; };
-const writerModel = () => (settings().writer === 'sonnet' ? SONNET : HAIKU);
+export const writerModel = (tenantId = currentTenantId()) => (settings(tenantId).writer === 'sonnet' ? SONNET : HAIKU);
 
 const newMessage = (o: Pick<Message, 'kind' | 'subject' | 'text'> & Partial<Message>): Message => ({ id: nid('m'), who: 'us', at: Date.now(), status: 'draft', ...o });
 
 function voice(c: Company): string {
   const s = told();
-  return `You write emails for ${s.fromName || 'the team'}${s.fromTitle ? `, ${s.fromTitle}` : ''} at ${getAcademyContext().academyName}, a South African academy that trains companies' people. Plain, warm, specific, like a busy person writing to another. South African English. No buzzwords, no flattery, no pressure, no emoji, no links, no prices, no promises about results or money, and nothing about us that is not below. Never say how you found them beyond the public page. ${s.about ? `About us: ${s.about}` : ''}\nWhat we sell: ${s.services}${s.rules ? `\nHow we speak (always followed): ${s.rules}` : ''}${s.never.trim() ? `\nNever write these words (where it says "only with", never the first without the second): ${s.never.split(/\n+/).map((x) => x.trim()).filter(Boolean).join('; ')}` : ''}${c.contact.role ? `\nYou write to: ${[c.contact.name, c.contact.role].filter(Boolean).join(', ')}` : '\nYou write to a general address: assume whoever looks after people and training.'}\nThe company: ${c.name}. ${c.what}`;
+  return `You write emails for ${s.fromName || 'the team'}${s.fromTitle ? `, ${s.fromTitle}` : ''} at ${getAcademyContext().academyName}, a South African academy that trains companies' people. Plain, warm, specific, like a busy person writing to another. South African English. No buzzwords, no flattery, no pressure, no emoji, no links, no prices, no promises about results or money, and nothing about us that is not below. Never say how you found them beyond the public page. Never guess whether someone is a man or a woman from their name: use their name, or "them". ${s.about ? `About us: ${s.about}` : ''}\nWhat we sell: ${s.services}${s.rules ? `\nHow we speak (always followed): ${s.rules}` : ''}${s.never.trim() ? `\nNever write these words (where it says "only with", never the first without the second): ${s.never.split(/\n+/).map((x) => x.trim()).filter(Boolean).join('; ')}` : ''}${c.contact.role ? `\nYou write to: ${[c.contact.name, c.contact.role].filter(Boolean).join(', ')}` : '\nYou write to a general address: assume whoever looks after people and training.'}\nThe company: ${c.name}. ${c.what}`;
 }
 
 /** The one first email: something true about them, something useful for them, one question. */

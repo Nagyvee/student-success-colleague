@@ -11,6 +11,8 @@ import { writable, type Candidate, type Company, type RunState } from './types';
 import { postCalls } from './calls';
 import { postWatch, watchStep } from './watch';
 import { postAsk } from './ask-discord';
+import { pumpBooked } from './booked';
+import { checkCalendars } from './calendar';
 import { askReady, blockedReason, companies, countCompany, domainOf, isWeekday, log, missingForResearch, pool, room, runState, sastDay, sastHour, saveCompany, savePool, saveRun, settings, spend } from './store';
 
 /* The day.
@@ -274,7 +276,7 @@ export async function readMailbox(tenantId = currentTenantId(), now = Date.now()
 
 /* ── The pump ─────────────────────────────────────────────────────────────── */
 
-const last = new Map<string, { research: number; draft: number; send: number; mail: number; warm: number; calls?: number; watch?: number; ask?: number }>();
+const last = new Map<string, { research: number; draft: number; send: number; mail: number; warm: number; calls?: number; watch?: number; ask?: number; cal?: number; booked?: number }>();
 
 /** Called every few seconds by the always-on pump; does nothing until someone switched something on. */
 export async function pumpOutbound(tenantId = currentTenantId(), now = Date.now()): Promise<void> {
@@ -292,6 +294,9 @@ export async function pumpOutbound(tenantId = currentTenantId(), now = Date.now(
   if (now - (t.calls || 0) >= 300_000) { t.calls = now; await postCalls(tenantId, now).catch(() => 0); }
   // The day's first emails, asked about in the B2B channel with lists to tick (each weekday from the hour in Settings).
   if (now - (t.ask || 0) >= 60_000) { t.ask = now; await postAsk(tenantId, now).catch(() => 0); }
+  // Calls booked: found in the team's calendars, cheered with everything for the call, and asked about after it.
+  if (s.calendars && now - (t.cal || 0) >= 600_000) { t.cal = now; await checkCalendars(tenantId, now).catch(() => 0); }
+  if (now - (t.booked || 0) >= 60_000) { t.booked = now; await pumpBooked(tenantId, now).catch(() => 0); }
   // The team's own companies: one weekly look at a time, after the day's research; what was new, once a day.
   if (s.watchOn && now - (t.watch || 0) >= 15_000) { t.watch = now; void watchStep(tenantId, now).then(() => postWatch(tenantId, now)).catch(() => 0); }
 }

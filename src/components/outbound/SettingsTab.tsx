@@ -151,6 +151,26 @@ export default function SettingsTab({ data, act }: { data: Overview; act: Act })
         <div className="pg-actions"><button type="button" className="btn ghost sm" disabled={Boolean(busy) || dirty} onClick={() => void run('discord', { action: 'testDiscord' })}>{busy === 'discord' ? 'Posting…' : 'Send a test'}</button>{dirty && <span className="nu-hint">Save first.</span>}</div>
       </Card>
 
+      <Card icon="calendar" title="Calls booked" sub="When a company we wrote to books a call, Thuso finds it in the calendar, cheers in the B2B channel, and gives the people on the call a page with everything for it. An hour after the call it asks them how it went.">
+        <div className="nu-form">
+          <label className="field is-full"><span>The calendar the bookings go into: its secret address in iCal format (one per line)</span><textarea {...area('calendars', 2)} placeholder="https://calendar.google.com/calendar/ical/…/private-…/basic.ics" autoComplete="off" spellCheck={false} /></label>
+          <label className="field"><span>Who is cheered (their Discord username)</span><input {...text('cheerWho')} placeholder="Who gets the Great job" autoComplete="off" /></label>
+          <label className="field"><span>Who is on the calls (Discord usernames)</span><input {...text('briefWho')} placeholder="Comma-separated" autoComplete="off" /></label>
+        </div>
+        {data.booked.calendars > 0 && (data.booked.problem
+          ? <p className="ob-con"><Icon name="warn" size={12} /> {data.booked.problem}.</p>
+          : data.booked.checkedAt > 0 && <p className="ob-ok"><Icon name="check" size={13} /> Read at {new Date(data.booked.checkedAt).toLocaleTimeString('en-ZA', { hour: '2-digit', minute: '2-digit' })}: {data.booked.events} events. Thuso looks every ten minutes and keeps only the calls with companies we wrote to.</p>)}
+        {!f.discordBot && (f.cheerWho || f.briefWho) && <p className="nu-hint">Without the bot above, they are named but not tagged, and how a call went is said on this page.</p>}
+        <details className="ob-how">
+          <summary>Where to find the calendar&apos;s secret address</summary>
+          <ol>
+            <li>Google Calendar (a booking page, or Calendly or Cal.com connected to Google): on a computer, open Settings, choose the calendar the bookings go into under &quot;Settings for my calendars&quot;, then Integrate calendar → &quot;Secret address in iCal format&quot;. Copy it.</li>
+            <li>Outlook or Microsoft 365: Settings → Calendar → Shared calendars → Publish a calendar. Choose the calendar and &quot;Can view all details&quot;, press Publish, and copy the ICS link.</li>
+            <li>Paste it above and press Save. Keep it private: anyone with it can see that calendar.</li>
+          </ol>
+        </details>
+      </Card>
+
       <Card icon="mail" title="The outreach mailbox" sub="The domain you use already is fine: give B2B its own address on it (like partnerships@), so its replies and limits stay apart from Admissions, and start with 5 a day. Only a brand-new domain needs three to four weeks of warming up.">
         <div className="nu-form">
           <label className="field"><span>Outgoing server</span><input {...text('smtpHost')} placeholder="smtp.gmail.com" /></label>

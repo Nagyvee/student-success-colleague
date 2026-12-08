@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import Icon from '@/components/Icon';
 import { Chip, Modal } from '@/components/nurture/ui';
-import { PIPELINE, STAGE_LABEL, peopleOf, type Stage } from '@/lib/outbound/types';
+import { CALL_RESULTS, PIPELINE, STAGE_LABEL, peopleOf, type Stage } from '@/lib/outbound/types';
 import { when, type CompanyDetail, type Overview } from './api';
 import type { Act } from './OutboundClient';
 
@@ -49,6 +49,16 @@ export default function CompanyPanel({ id, data, act, onClose }: { id: string; d
           </div>
         )}
         {(c.stage === 'rejected' || (c.stage === 'approved' && !c.contactedAt)) && <button type="button" className="nu-link" onClick={() => void go({ action: 'undo' })}><Icon name="reset" size={13} /> Put it back on the list</button>}
+        {c.booked && (
+          <div className="ob-callbox">
+            <Icon name="calendar" size={15} />
+            <span><b>{c.booked.cancelled ? 'Call cancelled' : c.booked.when ? `Call ${when(c.booked.when)}` : 'Call booked (no time yet)'}</b>{c.booked.who.length > 0 && ` with ${c.booked.who.join(', ')}`} · booked {c.booked.by === 'the calendar' ? 'in the calendar' : `by ${c.booked.by}`}</span>
+            {c.callUrl && <a className="btn ghost sm" href={c.callUrl} target="_blank" rel="noreferrer">Call brief</a>}
+            {c.result
+              ? <Chip tone={c.result.what === 'going_ahead' ? 'good' : c.result.what === 'not_for_them' || c.result.what === 'not_now' ? 'muted' : 'brand'}>{CALL_RESULTS.find((r) => r.id === c.result!.what)?.label} ({c.result.by})</Chip>
+              : !c.booked.cancelled && <select className="ob-no" value="" aria-label="How did the call go?" onChange={(e) => { if (e.target.value) void go({ action: 'callResult', what: e.target.value }); }}><option value="">How did it go?</option>{CALL_RESULTS.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}</select>}
+          </div>
+        )}
 
         <div className="ob-two">
           <section>

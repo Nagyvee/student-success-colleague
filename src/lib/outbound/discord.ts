@@ -113,4 +113,6 @@ export function callCards(rows: { name: string; phone: string; who: string; emai
     .map((description, n) => ({ title: n ? 'More to call' : 'To call today', url: page(tenantId), color: 0x0a1733, description, ...(n ? {} : { footer: { text: 'Say what came of each call on the B2B page (Today, Call them).' } }) }));
 }
 export const postNote = (text: string, tenantId = currentTenantId()) => post({ content: text.slice(0, 1900) }, tenantId);
+/** Anything, by the webhook (it can tag people listed in allowed_mentions). */
+export const postBody = (body: Record<string, unknown>, tenantId = currentTenantId()) => post(body, tenantId);
 export const postTest = (tenantId = currentTenantId()) => post({ content: '🧪 Test from Thuso: the B2B channel works. Nothing to do.' }, tenantId);
