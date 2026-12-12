@@ -9,6 +9,7 @@ import { SCENE_ICONS, SCENE_VISUALS, clampWords, cleanScene, sceneComplete, visu
 import { auditCheckIn, auditRemedialQuiz } from '@/lib/engine/audit';
 import { teach } from './instructions';
 import { getAcademyContext } from '@/lib/auth/accounts';
+import { fixSignOff, signOffText, signerPhrase } from '@/lib/email/signoff';
 
 /* The agents' minds.
  *
@@ -20,7 +21,7 @@ function academyContextPrompt() {
   const ac = getAcademyContext();
   return {
     ...ac,
-    voice: `The academy you work for is ${ac.academyName}. Always refer to ${ac.academyName} by name (never generic 'the academy'). Sign student-facing outreach as ${ac.senderName} (${ac.senderTitle} at ${ac.academyName}). Voice: warm, confident, practical, South African English, never preachy or guilt-tripping.`,
+    voice: `The academy you work for is ${ac.academyName}. Always refer to ${ac.academyName} by name (never generic 'the academy'). Sign student-facing outreach as ${signerPhrase(ac.senderName, ac.senderTitle, ac.academyName)}, and never write the office twice in the sign-off. Voice: warm, confident, practical, South African English, never preachy or guilt-tripping.`,
   };
 }
 
@@ -39,9 +40,9 @@ function normalizeEmailBody(raw: string, first: string, ac: { academyName: strin
     }
   }
   if (!new RegExp(ac.senderName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i').test(txt)) {
-    txt = `${txt}\n\nWarm regards,\n${ac.senderName}\n${ac.senderTitle} · ${ac.academyName}`;
+    txt = `${txt}\n\n${signOffText(ac.senderName, ac.senderTitle, ac.academyName)}`;
   }
-  return txt;
+  return fixSignOff(txt, ac.senderName, ac.senderTitle, ac.academyName);
 }
 
 const JSON_ONLY = 'Reply with one JSON object only. No markdown, no code fences, no commentary before or after. Inside string values never use double quotes (use single quotes if you must quote). You may use \\n\\n inside email body strings for clean paragraph breaks.';
@@ -173,13 +174,13 @@ export async function draftCheckIn(c: LearnerCase, e: EngagementMetrics, notes: 
   const extra = workflowInstructions?.trim() ? `\nWorkflow instructions: ${workflowInstructions.trim()}` : '';
   const memLine = memory?.trim() ? `\nPast memory for this learner (avoid repeating old advice): ${memory.trim()}` : '';
   const ai = await generateJSON<CheckInMessage>({
-    system: `You are ${ac.senderName} (${ac.senderTitle}) at ${ac.academyName}. You write clean, well-spaced, human check-in emails to learners who need support (missed classes, quiet logins, overdue work, or account check-ins). Never label a learner ('at risk', 'flagged', 'failing'); refer to ${ac.academyName} by name instead of generic 'the academy'. Break the body into 3 short paragraphs separated by \\n\\n for comfortable reading. ${ac.voice} ${JSON_ONLY}${teach('success')}${extra}`,
+    system: `You are ${signerPhrase(ac.senderName, ac.senderTitle, ac.academyName)}. You write clean, well-spaced, human check-in emails to learners who need support (missed classes, quiet logins, overdue work, or account check-ins). Never label a learner ('at risk', 'flagged', 'failing'); refer to ${ac.academyName} by name instead of generic 'the academy'. Break the body into 3 short paragraphs separated by \\n\\n for comfortable reading. ${ac.voice} ${JSON_ONLY}${teach('success')}${extra}`,
     prompt: `Learner: ${c.learner.name} (Cohort / Group: ${c.learner.cohort}). Evidence: ${c.signals.join('; ')}. Context: ${c.why}${memLine}
 ${notes.length ? `\nThe Reviewer sent your last draft back:\n- ${notes.join('\n- ')}\nFix exactly that.\n` : ''}
 Write a warm, well-formatted check-in email (70 to 130 words). Format "body" with blank lines (\\n\\n) between paragraphs:
 1) Greeting ("Hi ${first},")
 2) 1-2 short warm sentences noting we work together at ${ac.academyName} and what we noticed without guilt
-3) 1 short helpful offer of support + sign-off ("Warm regards,\\n${ac.senderName}\\n${ac.senderTitle} · ${ac.academyName}")
+3) 1 short helpful offer of support + sign-off ("${signOffText(ac.senderName, ac.senderTitle, ac.academyName).replace(/\n/g, '\\n')}")
 
 JSON shape: {"subject": "under 9 words", "body": "well-spaced paragraphs separated by \\n\\n", "ask": "the one small thing we ask, one sentence"}`,
     maxTokens: 6000,
@@ -494,13 +495,13 @@ export async function draftFollowUp(input: {
           `Hi ${first},`,
           `It's ${ac.senderName} from ${ac.academyName} checking back in. We shared your ${input.moduleCode || ''} catch-up pack${input.topic ? ` on ${input.topic}` : ''} earlier and haven't seen it opened yet.`,
           `No pressure at all — it only takes about 3 minutes and updates your progress straight away.`,
-          `Warm regards,\n${ac.senderName}\n${ac.senderTitle} · ${ac.academyName}`,
+          signOffText(ac.senderName, ac.senderTitle, ac.academyName),
         ].join('\n\n')
       : [
           `Hi ${first},`,
-          `It's ${ac.senderName} (${ac.senderTitle}) at ${ac.academyName}, following up from ${input.workflowName} (${input.reason}).`,
+          `It's ${signerPhrase(ac.senderName, ac.senderTitle, ac.academyName)}, following up from ${input.workflowName} (${input.reason}).`,
           `Life gets busy and we are happy to work around whatever got in the way so you stay on track in ${input.cohort}.`,
-          `Warm regards,\n${ac.senderName}\n${ac.senderTitle} · ${ac.academyName}`,
+          signOffText(ac.senderName, ac.senderTitle, ac.academyName),
         ].join('\n\n'),
     ask: input.hasLink
       ? 'Open the study pack link today, or reply with one line if you want a 15-minute tutor call instead.'
@@ -508,7 +509,7 @@ export async function draftFollowUp(input: {
   };
 
   const ai = await generateJSON<{ subject: string; body: string; ask: string }>({
-    system: `You are ${ac.senderName} (${ac.senderTitle}) at ${ac.academyName}. You write follow-up #${input.attempt} to a learner who has not yet responded or completed their catch-up step. Never label them ('at risk', 'flagged', 'failing') and never guilt-trip. Use clean paragraph spacing (\\n\\n) and mention ${ac.academyName} by name. ${ac.voice} ${JSON_ONLY}${teach('success')}`,
+    system: `You are ${signerPhrase(ac.senderName, ac.senderTitle, ac.academyName)}. You write follow-up #${input.attempt} to a learner who has not yet responded or completed their catch-up step. Never label them ('at risk', 'flagged', 'failing') and never guilt-trip. Use clean paragraph spacing (\\n\\n) and mention ${ac.academyName} by name. ${ac.voice} ${JSON_ONLY}${teach('success')}`,
     prompt: `Learner: ${input.learnerName} (${input.cohort}). Workflow: ${input.workflowName}. Follow-up attempt: #${input.attempt}. Original context: ${input.reason}. ${input.moduleCode ? `Module: ${input.moduleCode} (${input.topic || ''}).` : ''} ${input.hasLink ? 'They have a direct link to their personal video lesson and mastery test in this email.' : 'No quiz link; invite a quick reply or 1:1 session.'}${input.memory ? `\nLearner memory from DB: ${input.memory}` : ''}
 JSON shape: {"subject": "under 8 words", "body": "well-spaced paragraphs separated by \\n\\n, signed ${ac.senderName}", "ask": "one small specific action they can do today"}`,
     maxTokens: 4000,
@@ -546,8 +547,8 @@ export async function draftInboundReplyContinuation(input: {
     subject: isPositive ? `Great to hear from you, ${first}` : `Re: Supporting you in ${input.cohort}`,
     body: normalizeEmailBody(
       isPositive
-        ? `Hi ${first},\n\nThank you for letting us know! We have updated your support record at ${ac.academyName} and we are cheering you on in ${input.cohort}.\n\nReach out anytime if anything else comes up.\n\nWarm regards,\n${ac.senderName}\n${ac.senderTitle} · ${ac.academyName}`
-        : `Hi ${first},\n\nThank you for replying and letting us know what is going on. At ${ac.academyName}, we want to work around real life so you can succeed in ${input.cohort}.\n\nWe will align your next step based on your note so there is no overwhelm.\n\nWarm regards,\n${ac.senderName}\n${ac.senderTitle} · ${ac.academyName}`,
+        ? `Hi ${first},\n\nThank you for letting us know! We have updated your support record at ${ac.academyName} and we are cheering you on in ${input.cohort}.\n\nReach out anytime if anything else comes up.\n\n${signOffText(ac.senderName, ac.senderTitle, ac.academyName)}`
+        : `Hi ${first},\n\nThank you for replying and letting us know what is going on. At ${ac.academyName}, we want to work around real life so you can succeed in ${input.cohort}.\n\nWe will align your next step based on your note so there is no overwhelm.\n\n${signOffText(ac.senderName, ac.senderTitle, ac.academyName)}`,
       first,
       ac,
     ),
@@ -557,7 +558,7 @@ export async function draftInboundReplyContinuation(input: {
   };
 
   const ai = await generateJSON<{ outcome: 'resolved' | 'needs_support' | 'handoff'; summary: string; subject: string; body: string; ask: string }>({
-    system: `You are ${ac.senderName} (${ac.senderTitle}) at ${ac.academyName}. A student just replied to an outreach email. Analyze their reply, decide whether the case is "resolved" (student completed/sorted it), "needs_support" (continue coaching with a tailored helpful email), or "handoff" (needs human staff attention), and write a warm, well-spaced continuation email. ${ac.voice} ${JSON_ONLY}${teach('success')}`,
+    system: `You are ${signerPhrase(ac.senderName, ac.senderTitle, ac.academyName)}. A student just replied to an outreach email. Analyze their reply, decide whether the case is "resolved" (student completed/sorted it), "needs_support" (continue coaching with a tailored helpful email), or "handoff" (needs human staff attention), and write a warm, well-spaced continuation email. ${ac.voice} ${JSON_ONLY}${teach('success')}`,
     prompt: `Learner: ${input.learnerName} (${input.cohort}).
 Context: ${input.previousContext}.
 ${input.memory ? `Past memory: ${input.memory}` : ''}

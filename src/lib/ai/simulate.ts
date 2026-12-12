@@ -1,4 +1,5 @@
 import { clampWords } from '@/lib/lessonScene';
+import { signOffText } from '@/lib/email/signoff';
 import type {
   CheckInMessage, GoalPlan, InterventionPlan, LearnerCase, Lesson, LessonEvidence, LessonSlide, LocalizedTutoring, PlanStep, QuizQuestion, RemedialQuiz, TutorLanguage,
 } from '@/lib/types';
@@ -96,7 +97,7 @@ export function simCheckIn(
       `Hi ${first},`,
       `I'm ${ac.senderName} from ${ac.senderTitle} at ${ac.academyName}. We noticed it has been ${daysQuiet} days since your last login in ${c.learner.cohort}, and wanted to check in personally rather than just sending automated reminders.`,
       `If life got busy or something got in the way — time, schedules, data, or a tricky concept — let me know and we will work out a flexible plan around it together. Your place in ${c.learner.cohort} is yours.`,
-      `Warm regards,\n${ac.senderName}\n${ac.senderTitle} · ${ac.academyName}`,
+      signOffText(ac.senderName, ac.senderTitle, ac.academyName),
     ].join('\n\n'),
     ask: 'Reply with one line on what got in the way, or suggest a quick 15-minute slot that works for you this week.',
   };

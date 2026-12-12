@@ -8,6 +8,7 @@ import { listCustomAgents, listFlowRuns, listOffices } from '@/lib/engine/office
 import { listFollowUps } from '@/lib/engine/followups';
 import { getAcademyContext } from '@/lib/auth/accounts';
 import { currentTenantId } from '@/lib/auth/tenantContext';
+import { signOffHtml, signOffText, signerPhrase } from '@/lib/email/signoff';
 
 /* Multi-floor operations briefing, for the Reports page and scheduled summaries. */
 
@@ -62,11 +63,11 @@ export async function writeReport(period: Period) {
     .join('\n');
 
   const fallback = [
-    `Hi Team,\n\nThis is ${ac.senderName} (${ac.senderTitle}) at ${ac.academyName} with your ${NAMES[period]} multi-floor operations briefing.`,
+    `Hi Team,\n\nThis is ${signerPhrase(ac.senderName, ac.senderTitle, ac.academyName)} with your ${NAMES[period]} multi-floor operations briefing.`,
     `Across all departments, the team completed ${n.runs} total run${n.runs === 1 ? '' : 's'} (${n.flowRuns} floor workflow run${n.flowRuns === 1 ? '' : 's'}), checked ${n.checked} record${n.checked === 1 ? '' : 's'}, and reached ${n.helped} person${n.helped === 1 ? '' : 's'} across ${n.floorsActive} active floor${n.floorsActive === 1 ? '' : 's'}.`,
     `Floor-by-floor status:\n${activeFloorsSummary || 'All floors standing by.'}`,
     `Quality & approvals: ${n.mistakesCaught} quality issue${n.mistakesCaught === 1 ? '' : 's'} caught (${n.mistakesFixed} revised), ${n.pendingApprovals} message${n.pendingApprovals === 1 ? '' : 's'} waiting in Inbox for approval, and ${n.activeFollowUps} active recurring follow-up${n.activeFollowUps === 1 ? '' : 's'}.`,
-    `Warm regards,\n${ac.senderName}\n${ac.senderTitle} · ${ac.academyName}`,
+    signOffText(ac.senderName, ac.senderTitle, ac.academyName),
   ].join('\n\n');
 
   return { report: r, text: text?.trim() || fallback, viaAi: Boolean(text), at: Date.now() };
@@ -121,8 +122,7 @@ ${out.report.floors.length ? `<div style="margin:24px 0 8px">
 </div>` : ''}
 <div style="margin:22px 0 6px;padding-top:16px;border-top:1px solid #e7ecf5;font-size:14px;line-height:1.65;color:#1b253b">
   <p style="margin:0 0 4px">Warm regards,</p>
-  <p style="margin:0;font-weight:700;color:#0a1733">${escHtml(ac.senderName)} &amp; Operations Team</p>
-  <p style="margin:0;font-size:13px;color:#5b6478">${escHtml(ac.senderTitle)} · ${escHtml(ac.academyName)}</p>
+  <p style="margin:0">${signOffHtml(ac.senderName, ac.senderTitle, ac.academyName)}</p>
 </div>`;
 
   const html = emailShell(

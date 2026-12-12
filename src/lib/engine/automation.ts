@@ -362,8 +362,8 @@ function tick() {
     }
   }
   // The tutoring team (sweeps, follow-ups, learner-sheet and Moodle triggers) works for Student Success and Learning:
-  // it runs by itself only when one of them is on autopilot.
-  const tutoringAuto = autopilotForKinds(['student_success', 'learning']);
+  // it runs by itself only when one of them is picked by name in Settings → Autopilot (not by "every department").
+  const tutoringAuto = autopilotForKinds(['student_success', 'learning'], { chosen: true });
   if (tutoringAuto) {
     void pollSheet();
     pollMoodleChanges();

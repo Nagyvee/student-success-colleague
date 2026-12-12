@@ -6,6 +6,8 @@ import { getState, log } from '@/lib/engine/store';
 import { getTenantIntegrations } from '@/lib/auth/accounts';
 import { DEFAULT_TENANT_ID, currentTenantId } from '@/lib/auth/tenantContext';
 import { findRecordsByEmail } from '@/lib/data/records';
+import { loggedFor } from '@/lib/nurture/journey';
+import { hydrateSent, isReplyToThuso, sentByThuso } from './sent';
 
 /* Reading replies from the academy's mailbox.
  *
@@ -93,6 +95,16 @@ export function setWatch(enabled: boolean, tenantId = currentTenantId()) {
 
 export async function hydrateMailWatch(tenantId = currentTenantId()) {
   await doc.hydrate(tenantId);
+  await hydrateSent(tenantId);
+}
+
+/** What Thuso sent this address, by subject: for replies to emails from before Thuso kept their IDs. */
+export function subjectsSentTo(email: string): string[] {
+  const out = getState().inbox.filter((m) => m.to.toLowerCase() === email).map((m) => m.subject);
+  for (const r of findRecordsByEmail(email)) {
+    for (const e of loggedFor(r.sourceId, r.key)) if (e.dir === 'out' && e.ch === 'email' && e.status === 'sent') out.push(e.title);
+  }
+  return out;
 }
 
 /* ── Reading a message ────────────────────────────────────────────────────── */
@@ -180,12 +192,15 @@ export async function checkReplies(tenantId = currentTenantId(), opts: { force?:
           if (isAutomatic(mail)) { ignored++; note(st, { ts: Date.now(), from: email, subject, action: 'ignored: an automatic email' }); continue; }
           const known = findRecordsByEmail(email).length > 0 || getState().learners.some((l) => l.email.toLowerCase() === email);
           if (!known) { ignored++; continue; }
+          // Only a reply to an email Thuso sent is Thuso's: a forward, an invitation or a new email from someone
+          // who happens to be a lead or a student (or on the team and in Moodle) is left for a person, unread.
+          if (!isReplyToThuso(mail, { sentIds: (id) => sentByThuso(id, tenantId), sentSubjects: subjectsSentTo(email) })) { ignored++; note(st, { ts: Date.now(), from: email, subject, action: 'left for a person: not a reply to an email Thuso sent' }); continue; }
           const text = replyText(mail.text || (typeof mail.html === 'string' ? mail.html.replace(/<[^>]+>/g, ' ') : ''));
           if (!text) { ignored++; continue; }
           // A few AI answers a day per person, then a person takes over.
           const day = Date.now() - 86_400_000;
           const times = (st.answered[email] || []).filter((t) => t > day);
-          const { dispatchReply } = await import('@/lib/engine/agentTriggers');
+          const { dispatchReply, autopilotForKinds } = await import('@/lib/engine/agentTriggers');
           if (times.length >= MAX_PER_DAY) {
             // Their reply is still on record (their follow-ups stop); nobody is started.
             const { noteReply } = await import('@/lib/engine/agentRuns');
@@ -204,7 +219,8 @@ export async function checkReplies(tenantId = currentTenantId(), opts: { force?:
           }
           const started = await dispatchReply(email, text, name || undefined, { messageId: mail.messageId, subject });
           let action = started ? 'answered by the agents' : 'noted (no agent for replies is on, or autopilot is off)';
-          if (!started && getState().learners.some((l) => l.email.toLowerCase() === email)) {
+          // The older Student Success answer, only when Student Success is picked by name in Settings → Autopilot.
+          if (!started && autopilotForKinds(['student_success'], { chosen: true }) && getState().learners.some((l) => l.email.toLowerCase() === email)) {
             const { handleInboundStudentReply } = await import('@/lib/engine/inboundReply');
             const r = await handleInboundStudentReply({ fromEmail: email, fromName: name || undefined, subject, text, tenantId }).catch(() => null);
             if (r?.ok) action = 'passed to Student Success';

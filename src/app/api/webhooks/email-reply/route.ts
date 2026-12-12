@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import { runWithInboundAuth, runWithWebhookTenant } from '@/lib/auth/requestTenant';
 import { handleInboundStudentReply } from '@/lib/engine/inboundReply';
-import { dispatchReply } from '@/lib/engine/agentTriggers';
+import { autopilotForKinds, dispatchReply } from '@/lib/engine/agentTriggers';
+import { isReplyToThuso, sentByThuso } from '@/lib/email/sent';
+import { subjectsSentTo } from '@/lib/email/watch';
 import { sessionFromRequest } from '@/lib/auth/accounts';
 import { findRecordsByEmail } from '@/lib/data/records';
 import { LEADS_SOURCE_ID } from '@/lib/data/sources';
@@ -38,6 +40,13 @@ export async function POST(req: Request) {
       // Department agents hear the reply too: follow-up loops for this person stop, and reply-driven agents start.
       // A reply typed into the Inbox by a signed-in person is a test: it runs even with autopilot off.
       const manual = Boolean(sessionFromRequest(req));
+      // From a forwarder, only a reply to an email Thuso sent is Thuso's (its In-Reply-To or References, else a
+      // "Re:" subject of a thread Thuso started): anything else in the mailbox is left for a person, unread.
+      const header = (k: string) => String(body[k] || (body.headers && typeof body.headers === 'object' ? (body.headers as Record<string, unknown>)[k] : '') || '').trim();
+      const mail = { inReplyTo: header('inReplyTo') || header('In-Reply-To') || header('in-reply-to'), references: header('references') || header('References'), subject };
+      if (!manual && !isReplyToThuso(mail, { sentIds: (id) => sentByThuso(id, tid), sentSubjects: subjectsSentTo(fromEmail) })) {
+        return NextResponse.json({ ok: true, agentsStarted: 0, note: 'Not a reply to an email Thuso sent, so it was left for a person.' });
+      }
       const agentsStarted = await dispatchReply(fromEmail, text, fromName || undefined, { subject: subject || undefined, manual }).catch(() => 0);
 
       // A lead (not a student) is answered by Admissions only; the student flow would treat them as enrolled.
@@ -55,6 +64,11 @@ export async function POST(req: Request) {
       if (agentsStarted && isLearner) {
         appendMailReply(fromEmail, { from: `${fromName || fromEmail} <${fromEmail}>`, text, ts: Date.now() });
         return NextResponse.json({ ok: true, agentsStarted, note: 'Passed to Student Support: the answer appears in the Inbox.' });
+      }
+      // The older Student Success answer: only when Student Success is picked by name in Settings → Autopilot, or for a person testing it.
+      if (!manual && !autopilotForKinds(['student_success'], { chosen: true })) {
+        if (isLearner) appendMailReply(fromEmail, { from: `${fromName || fromEmail} <${fromEmail}>`, text, ts: Date.now() });
+        return NextResponse.json({ ok: true, agentsStarted, note: agentsStarted ? 'Passed to the department agents.' : 'Noted. Student Success is not on autopilot, so nobody answered.' });
       }
       const result = await handleInboundStudentReply({
         fromEmail,

@@ -34,11 +34,14 @@ export function autopilotFor(wf: Pick<WorkflowDef, 'departmentId' | 'officeId'>)
   return !only.length || only.includes(wf.departmentId || wf.officeId || '');
 }
 
-/** Is any department of these kinds on autopilot? (The tutoring team works for Student Success and Learning.) */
-export function autopilotForKinds(kinds: string[]): boolean {
+/**
+ * Is any department of these kinds on autopilot? (The tutoring team works for Student Success and Learning.)
+ * `chosen`: only when one of them is picked by name in Settings → Autopilot, not by "every department".
+ */
+export function autopilotForKinds(kinds: string[], opts: { chosen?: boolean } = {}): boolean {
   if (!autopilotOn()) return false;
   const only = autopilotDepartments();
-  if (!only.length) return true;
+  if (!only.length) return !opts.chosen;
   return listOffices().some((o) => only.includes(o.id) && kinds.includes(o.kind || ''));
 }
 
@@ -233,14 +236,14 @@ export async function dispatchWhatsAppReply(rec: DataRecord, text: string, meta:
   const can = manual || autopilotOn();
   // Looked at before anything is noted, so trying again never notes it twice.
   if (can && wfs.some((w) => hasActiveRun(w.id, rec.key))) return 'busy';
-  appendConversation(rec.sourceId, rec.key, 'them', text);
-  noteJourney(rec.sourceId, rec.key, { dir: 'in', ch: 'whatsapp', title: 'WhatsApp', text, ts: meta.at || undefined });
-  noteReply(rec.email, text, (field, value) => { setRecordField(rec.sourceId, rec.key, field, value); }, rec.key);
   // The chat's last message before this one (theirs, or one of ours that went): the answer greets only at the
   // start of a chat, on a new day or after a long quiet (greetInChat).
   const prevAt = loggedFor(rec.sourceId, rec.key)
     .filter((e) => e.ch === 'whatsapp' && e.ts < (meta.at || Date.now()) && (e.dir === 'in' || (e.dir === 'out' && e.status === 'sent' && !e.detail)))
     .reduce((t, e) => Math.max(t, e.ts), 0);
+  appendConversation(rec.sourceId, rec.key, 'them', text);
+  noteJourney(rec.sourceId, rec.key, { dir: 'in', ch: 'whatsapp', title: 'WhatsApp', text, ts: meta.at || undefined });
+  noteReply(rec.email, text, (field, value) => { setRecordField(rec.sourceId, rec.key, field, value); }, rec.key);
   const { noteEngagement } = await import('@/lib/nurture/track');
   await noteEngagement({ t: currentTenantId(), s: rec.sourceId, k: rec.key, m: `reply_${meta.at.toString(36)}`, x: 'reply' }, 'reply').catch(() => null);
   // Unsubscribed (nothing is sent by an agent): a person answers what they asked.

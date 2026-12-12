@@ -3,6 +3,7 @@ import type { AgentStep, AgentTrigger, ConditionOp, CustomAgentDef, DataSource, 
 import { generateJSON, isStr, noEmoji, obj } from './llm';
 import { getAcademyContext, getTenantIntegrations } from '@/lib/auth/accounts';
 import { currentTenantId } from '@/lib/auth/tenantContext';
+import { signOffText } from '@/lib/email/signoff';
 
 /* What the department agents think with.
  *
@@ -20,7 +21,6 @@ export interface MindContext {
   history: string[];
   /** Other context: a data-source summary for scheduled jobs, the reply being answered. */
   extra?: string;
-}
   /** Answering in a WhatsApp chat they are in: whether a greeting fits (see greetInChat). */
   chat?: { greet: boolean };
 }
@@ -47,6 +47,7 @@ export function askUnlessRepeated(body: string, ask: string): string {
   if (!a.length) return '';
   const said = new Set(words(body));
   return a.filter((w) => said.has(w)).length / a.length >= 0.5 ? '' : ask.trim();
+}
 
 const JSON_ONLY = 'Reply with one JSON object only. No markdown, no code fences. Inside strings never use double quotes; use single quotes if you must quote. Use \\n\\n between paragraphs.';
 
@@ -103,9 +104,8 @@ export async function writeMessage(ctx: MindContext, step: AgentStep): Promise<D
   const fallback = fallbackMessage(ctx, step);
   const channel: MessageChannel = step.channel || 'email';
   const wa = channel === 'whatsapp';
-  const kind = ctx.department?.kind || 'custom';
   const chat = wa ? ctx.chat : undefined;
-  const res = await generateJSON<DraftMessage>({
+  const kind = ctx.department?.kind || 'custom';
   const opening = !chat
     ? `Start with "Hi ${first(f)}," on its own line. Use their first name.`
     : chat.greet
@@ -114,6 +114,7 @@ export async function writeMessage(ctx: MindContext, step: AgentStep): Promise<D
   const chatRules = chat
     ? `\nThis is a WhatsApp chat, and these rules come before the length and the closing question your task asks for: answer what they just wrote, in as few words as it needs. A quick "ok" or "thanks" gets one short friendly line (for example: "Great, speak to you at 13h00."). A question gets a straight answer in a few short sentences, at most 90 words. Never say again what you already told them in this chat, and do not ask for a next step you already asked for.`
     : '';
+  const res = await generateJSON<DraftMessage>({
     system: `${who(ctx)}\n${DOMAIN_RULES[kind] || DOMAIN_RULES.custom}\n${JSON_ONLY}`,
     prompt: `Write a message to ${f.name || 'this person'}.
 Your task: ${step.instructions || step.title}
@@ -132,10 +133,10 @@ JSON: {"subject": "short, human subject line", "body": "the message, paragraphs 
     timeoutMs: 30000,
     validate: (x) => {
       const o = obj(x); if (!o || !isStr(o.body)) return null;
-      return {
       const body = noEmoji(o.body.replace(/\r\n/g, '\n'));
       // The next step is written to them; an instruction meant for a colleague ("Ask Thandi…") is replaced.
       const toThem = isStr(o.ask) && !new RegExp(`^(ask|tell|remind|invite|offer|check with|call|email)\\s+${first(f).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(o.ask.trim()) && !/\b(him|her|his|he|she)\b/i.test(o.ask);
+      return {
         subject: isStr(o.subject) ? noEmoji(o.subject).slice(0, 140) : fallback.subject,
         body,
         // In a chat the message carries its own next step: a closing line is added only when it says something new.
@@ -168,7 +169,7 @@ export function fallbackMessage(ctx: MindContext, step: AgentStep): DraftMessage
   const ac = academy();
   const name = first(f);
   const kind = ctx.department?.kind || 'custom';
-  const sign = `Warm regards,\n${ctx.agent.name}\n${ctx.agent.title} · ${ac.academyName}`;
+  const sign = signOffText(ctx.agent.name, ctx.agent.title, ac.academyName);
   const round = ctx.history.filter((h) => /^Sent/.test(h)).length;
   if (kind === 'finance') {
     const amount = f.amount_due_display || 'your outstanding balance';

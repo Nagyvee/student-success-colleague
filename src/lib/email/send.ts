@@ -1,6 +1,8 @@
 import { noteFine, noteProblem } from '@/lib/engine/problems';
 import nodemailer from 'nodemailer';
 import { liveAllowed, sendingPaused } from './pause';
+import { newMessageId, rememberSent } from './sent';
+import { signOff, signOffHtml, signOffText, signerPhrase } from './signoff';
 import type { CheckInMessage, InboxMail, QuizQuestion, QuizResult, RemedialQuiz } from '@/lib/types';
 import { getState, log, mutate, publicUrl, pushMail, uid } from '@/lib/engine/store';
 import { DEFAULT_TENANT_ID, currentTenantId } from '@/lib/auth/tenantContext';
@@ -322,6 +324,8 @@ export async function sendMail(input: MailInput): Promise<InboxMail> {
     const t = pooledTransport(cfg);
     if (t) {
       try {
+        // Thuso's own ID, remembered: a reply naming it is Thuso's to answer (email/sent.ts); nothing else in the mailbox is.
+        const messageId = newMessageId(cfg.user || from);
         const info = await t.sendMail({
           from,
           ...(replyTo ? { replyTo } : {}),
@@ -329,10 +333,12 @@ export async function sendMail(input: MailInput): Promise<InboxMail> {
           subject: input.subject,
           html: input.html,
           text: input.text,
+          messageId,
           ...(input.inReplyTo ? { inReplyTo: input.inReplyTo, references: input.inReplyTo } : {}),
           ...(input.headers ? { headers: input.headers } : {}),
         });
-        delivery = 'smtp'; providerId = info.messageId || null;
+        delivery = 'smtp'; providerId = info.messageId || messageId;
+        rememberSent(providerId, tid);
         noteFine('email', tid);
       } catch (e) {
         const err = e as Error & { code?: string; responseCode?: number };
@@ -425,8 +431,7 @@ export interface EmailSenderMeta {
 export const signatureBlock = (agentName: string, roleOrOffice: string, academyName: string) =>
   `<div style="margin:22px 0 6px;padding-top:16px;border-top:1px solid #e7ecf5;font-size:14px;line-height:1.65;color:#1b253b">
 <p style="margin:0 0 4px">Warm regards,</p>
-<p style="margin:0;font-weight:700;color:#0a1733">${esc(agentName)}</p>
-<p style="margin:0;font-size:13px;color:#5b6478">${esc(roleOrOffice)} · ${esc(academyName)}</p>
+<p style="margin:0">${signOffHtml(agentName, roleOrOffice, academyName)}</p>
 </div>`;
 
 export const emailShell = (
@@ -440,6 +445,7 @@ export const emailShell = (
   const ac = getAcademyContext(currentTenantId());
   const sender = meta?.agentName?.trim() || ac.senderName;
   const subLabel = meta?.officeName?.trim() || meta?.agentTitle?.trim() || ac.senderTitle;
+  const who = signOff(sender, subLabel, ac.academyName);
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;background:#f4f7fc;font-family:Inter,Segoe UI,Arial,sans-serif;color:#101628">${extra?.preheader ? preheaderHtml(extra.preheader) : ''}
 <table width="100%" cellpadding="0" cellspacing="0" style="background:#f4f7fc;padding:32px 14px"><tr><td align="center">
 <table width="620" cellpadding="0" cellspacing="0" style="max-width:620px;width:100%;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e4e9f2">
@@ -449,7 +455,7 @@ export const emailShell = (
 </td></tr>
 <tr><td style="padding:32px 32px 14px"><h1 style="margin:0 0 20px;font-size:21px;line-height:1.35;letter-spacing:-.02em;color:#0a1733">${esc(title)}</h1>${body}</td></tr>
 ${cta ? `<tr><td style="padding:8px 32px 28px"><a href="${cta.href}" style="display:inline-block;background:#ff7300;color:#ffffff;font-weight:800;text-decoration:none;padding:13px 24px;border-radius:10px;font-size:15px">${esc(cta.label)}</a><p style="margin:12px 0 0;font-size:12px;color:#62687a">Or copy this link: <a href="${cta.href}" style="color:#0a1733">${esc(cta.href)}</a></p></td></tr>` : ''}
-<tr><td style="padding:18px 32px 24px;background:#f9fbff;border-top:1px solid #eef1f8;font-size:12px;line-height:1.6;color:#6f7890">Sent by <b>${esc(sender)}</b> (${esc(subLabel)}) · ${esc(ac.academyName)}. Reply directly to this email anytime to continue the conversation.${extra?.footer ? `<br/>${extra.footer}` : ''}</td></tr>
+<tr><td style="padding:18px 32px 24px;background:#f9fbff;border-top:1px solid #eef1f8;font-size:12px;line-height:1.6;color:#6f7890">Sent by <b>${esc(who.name)}</b>${who.oneLine || !subLabel ? '' : ` (${esc(subLabel)})`} · ${esc(ac.academyName)}. Reply directly to this email anytime to continue the conversation.${extra?.footer ? `<br/>${extra.footer}` : ''}</td></tr>
 </table></td></tr></table>${extra?.pixel ? `<img src="${extra.pixel}" width="1" height="1" alt="" style="display:block;border:0;width:1px;height:1px" />` : ''}</body></html>`;
 };
 
@@ -488,10 +494,10 @@ export function personalEmail(input: {
   const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;background:#ffffff">${preheaderHtml(s.paragraphsText.split(/\n{2,}/)[1] || input.subject)}
 <div style="max-width:600px;margin:0 auto;padding:22px 18px 26px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.65;color:#1b253b">
 ${paras}${input.extraHtml || ''}${ask}
-<p style="margin:18px 0 0">Warm regards,<br/><b>${esc(s.senderName)}</b><br/><span style="color:#5b6478;font-size:13px">${esc(s.officeLabel)} &middot; ${esc(s.academyName)}</span></p>
+<p style="margin:18px 0 0">Warm regards,<br/>${signOffHtml(s.senderName, s.officeLabel, s.academyName)}</p>
 ${input.extra?.footer ? `<p style="margin:26px 0 0;font-size:11.5px;color:#8a93a6">${input.extra.footer}</p>` : ''}
 </div>${input.extra?.pixel ? `<img src="${input.extra.pixel}" width="1" height="1" alt="" style="display:block;border:0;width:1px;height:1px" />` : ''}</body></html>`;
-  const text = `${s.paragraphsText}${input.ask ? `\n\n${input.ask}` : ''}\n\nWarm regards,\n${s.senderName}\n${s.officeLabel} · ${s.academyName}`;
+  const text = `${s.paragraphsText}${input.ask ? `\n\n${input.ask}` : ''}\n\n${signOffText(s.senderName, s.officeLabel, s.academyName)}`;
   return { subject: input.subject, html, text };
 }
 
@@ -533,7 +539,7 @@ export function ensureStructuredMessage(input: {
     text.toLowerCase().includes(ac.academyName.toLowerCase());
 
   // Greeting first, then (if the message does not say who is writing) one line of introduction, then the message.
-  const intro = introducesSender ? '' : `This is ${senderName} from ${officeLabel} at ${ac.academyName}.`;
+  const intro = introducesSender ? '' : `This is ${signerPhrase(senderName, officeLabel, ac.academyName)}.`;
   const parts: string[] = [];
   if (!hasGreeting) {
     parts.push(`Hi ${first},`);
@@ -573,7 +579,7 @@ export function workflowEmail(input: {
     ? `<p style="font-size:14px;line-height:1.68;margin:18px 0 0;color:#0a1733;background:#f4f7fc;border-radius:10px;padding:15px 18px;border:1px solid #e2e8f4"><b>Next step:</b> ${esc(input.ask)}</p>`
     : '';
   const htmlBody = `${formatHtmlParagraphs(s.paragraphsText)}${input.extraHtml || ''}${askBox}${signatureBlock(s.senderName, s.officeLabel, s.academyName)}`;
-  const text = `${s.paragraphsText}${input.ask ? `\n\nNext step: ${input.ask}` : ''}\n\nWarm regards,\n${s.senderName}\n${s.officeLabel} · ${s.academyName}`;
+  const text = `${s.paragraphsText}${input.ask ? `\n\nNext step: ${input.ask}` : ''}\n\n${signOffText(s.senderName, s.officeLabel, s.academyName)}`;
   return {
     subject: input.subject,
     html: emailShell(input.subject, htmlBody, null, { agentName: s.senderName, officeName: s.officeLabel }, input.extra),
@@ -617,7 +623,7 @@ ${res.length ? `<p style="font-size:13px;font-weight:800;letter-spacing:.06em;te
 <p style="font-size:13px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#62687a;margin:20px 0 8px">${res.length ? '3' : '2'} · Prove it: ${n} questions</p>
 <p style="font-size:15px;line-height:1.72;margin:0 0 12px">Score ${quiz.passMark}% or more (${needed} of ${n}) and your learner record updates to On Track automatically. It takes about ${testMins} minutes.</p>
 ${signatureBlock(ac.senderName, ac.senderTitle, ac.academyName)}`;
-  const text = `Hi ${first},\n\nThis is ${ac.senderName} from ${ac.academyName}. Here is your study pack for ${quiz.module.code}: ${quiz.topic}.\n\n${quiz.lesson ? `Watch your ${mins}-minute video lesson: ${watch}\n\n` : ''}${quiz.keyPoints.slice(0, 4).map((k) => `- ${k}`).join('\n')}\n\n${res.map((r) => `${r.label}: ${r.url}`).join('\n')}\n\nTake the ${n}-question test (pass mark ${quiz.passMark}%): ${link}\n\nWarm regards,\n${ac.senderName}\n${ac.senderTitle} · ${ac.academyName}`;
+  const text = `Hi ${first},\n\nThis is ${ac.senderName} from ${ac.academyName}. Here is your study pack for ${quiz.module.code}: ${quiz.topic}.\n\n${quiz.lesson ? `Watch your ${mins}-minute video lesson: ${watch}\n\n` : ''}${quiz.keyPoints.slice(0, 4).map((k) => `- ${k}`).join('\n')}\n\n${res.map((r) => `${r.label}: ${r.url}`).join('\n')}\n\nTake the ${n}-question test (pass mark ${quiz.passMark}%): ${link}\n\n${signOffText(ac.senderName, ac.senderTitle, ac.academyName)}`;
   return { subject, html: emailShell(`Your ${quiz.module.code} study pack is ready`, body, { href: link, label: `Take the ${n}-question test` }), text };
 }
 
@@ -643,7 +649,7 @@ export function resultEmail(quiz: RemedialQuiz, result: QuizResult, missed: Quiz
     return {
       subject,
       html: emailShell(`You're back on track`, body, null),
-      text: `Hi ${first},\n\nYou scored ${result.score}/${result.total} (${result.pct}%) on ${quiz.topic}. Your record is updated and you're back on track.\n\nWarm regards,\n${ac.senderName}\n${ac.senderTitle} · ${ac.academyName}`,
+      text: `Hi ${first},\n\nYou scored ${result.score}/${result.total} (${result.pct}%) on ${quiz.topic}. Your record is updated and you're back on track.\n\n${signOffText(ac.senderName, ac.senderTitle, ac.academyName)}`,
     };
   }
   const subject = `${first}, your next steps on ${quiz.module.code}`;
@@ -655,7 +661,7 @@ export function resultEmail(quiz: RemedialQuiz, result: QuizResult, missed: Quiz
 <p style="font-size:13px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#62687a;margin:18px 0 6px">2 · The lesson again</p>${lesson || '<p style="font-size:14px;margin:0;line-height:1.65">Rewatch the lesson from your study pack email.</p>'}
 <p style="font-size:13px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#62687a;margin:18px 0 6px">3 · A 20-minute catch-up</p><p style="font-size:14px;line-height:1.7;margin:0">Your tutor will be in touch to set up a short session on ${esc(quiz.topic)}. Reply to this email with a time that suits you.</p>
 ${signatureBlock(ac.senderName, ac.senderTitle, ac.academyName)}`;
-  const text = `Hi ${first},\n\nYou scored ${result.score}/${result.total} (${result.pct}%).\n\nNext steps: the answers you missed are explained above, rewatch the lesson, and your tutor will set up a 20-minute catch-up on ${quiz.topic}.\n\nWarm regards,\n${ac.senderName}\n${ac.senderTitle} · ${ac.academyName}`;
+  const text = `Hi ${first},\n\nYou scored ${result.score}/${result.total} (${result.pct}%).\n\nNext steps: the answers you missed are explained above, rewatch the lesson, and your tutor will set up a 20-minute catch-up on ${quiz.topic}.\n\n${signOffText(ac.senderName, ac.senderTitle, ac.academyName)}`;
   return { subject, html: emailShell('Your next steps', body, null), text };
 }
 
@@ -668,6 +674,6 @@ ${formatHtmlParagraphs(s.paragraphsText)}
 <p style="font-size:14px;line-height:1.68;margin:18px 0 0;color:#0a1733;background:#f4f7fc;border-radius:10px;padding:15px 18px;border:1px solid #e2e8f4"><b>Next small step:</b> ${esc(input.ask)}</p>
 ${signatureBlock(s.senderName, s.officeLabel, s.academyName)}`;
   const cta = input.link ? { href: input.link, label: `Open your catch-up pack, ${first}` } : null;
-  const text = `${s.paragraphsText}\n\nNext small step: ${input.ask}${input.link ? `\n\nOpen here: ${input.link}` : ''}\n\nWarm regards,\n${s.senderName}\n${s.officeLabel} · ${s.academyName}`;
+  const text = `${s.paragraphsText}\n\nNext small step: ${input.ask}${input.link ? `\n\nOpen here: ${input.link}` : ''}\n\n${signOffText(s.senderName, s.officeLabel, s.academyName)}`;
   return { subject: input.subject, html: emailShell(input.subject, body, cta), text };
 }

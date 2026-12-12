@@ -16,6 +16,7 @@ import { complete, generateJSON, isStr, noEmoji, obj } from '@/lib/ai/llm';
 import { getAcademyContext, getTenantIntegrations } from '@/lib/auth/accounts';
 import { DEFAULT_TENANT_ID, currentTenantId } from '@/lib/auth/tenantContext';
 import { emailShell, esc, formatHtmlParagraphs, sendMail, sendManyChat, sendWhatsApp, signatureBlock } from '@/lib/email/send';
+import { signOffHtml, signOffText } from '@/lib/email/signoff';
 import { appendConversation, getConversation, getRecord, setRecordField } from '@/lib/data/records';
 import { LEADS_SOURCE_ID } from '@/lib/data/sources';
 import { isoDate } from '@/lib/data/conditions';
@@ -278,7 +279,7 @@ export function renderForLead(msg: NurtureMessage, rec: Pick<DataRecord, 'key' |
     opts.voucher ? `Your voucher: ${opts.voucher.code} (${valueText(opts.voucher.offer)} ${opts.voucher.offer.appliesTo}, valid until ${dateText(opts.voucher.expiresAt)})` : '',
     ctaHref ? `${msg.cta.label}: ${ctaHref}${yes ? '\n(Or simply reply "yes" to this email.)' : ''}` : msg.cta.target === 'reply' ? msg.cta.label : '',
     ...[...resources, ...(fresh ? [fresh] : [])].map((r) => `${r.title}: ${trackUrl(base, p('res', { r: r.id }))}`),
-    `Warm regards,\n${sender.name}\n${sender.office} · ${ac.academyName}`,
+    signOffText(sender.name, sender.office, ac.academyName),
     `Stop these emails: ${unsub}`,
   ].filter(Boolean).join('\n\n');
 
@@ -305,7 +306,7 @@ function plainLeadEmail(input: { body: string; sender: string; office: string; a
 <div style="display:none;max-height:0;overflow:hidden;font-size:1px;line-height:1px;color:#ffffff;opacity:0">${esc(input.preheader)}</div>
 <div style="max-width:600px;margin:0 auto;padding:24px 20px 28px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.65;color:#1b253b">
 ${input.body}
-<p style="margin:22px 0 0">Warm regards,<br/><b>${esc(input.sender)}</b><br/><span style="color:#5b6478;font-size:13px">${esc(input.office)} &middot; ${esc(input.academy)}</span></p>
+<p style="margin:22px 0 0">Warm regards,<br/>${signOffHtml(input.sender, input.office, input.academy)}</p>
 <p style="margin:28px 0 0;font-size:12px;color:#8a93a6">${input.footer}</p>
 </div><img src="${input.pixel}" width="1" height="1" alt="" style="display:block;border:0;width:1px;height:1px" /></body></html>`;
 }
