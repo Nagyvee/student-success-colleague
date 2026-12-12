@@ -40,7 +40,8 @@ export default function VouchersTab({ data, refresh, notify, onCampaign }: { dat
               You set up each voucher once (what it is worth, what it is for, how long it lasts, whether it can be passed on) and make it active.
               The agents decide who gets one and when (Zinhle for hot leads, Thabo when cost comes up, or you with a campaign), the system makes a unique code for each
               person, and every code is tracked until it is used. A code counts as used by itself when the person reaches Registration paid
-              in the dialer; one that runs out simply expires. A shared voucher brings the friend in as a new lead.
+              in the dialer; one that runs out simply expires. If the team honours one after it expired, press Used on it: it is counted, and
+              shows it was used after it expired. A shared voucher brings the friend in as a new lead.
             </p>
           </div>
           {can && <button type="button" className="btn btn-cta" onClick={() => setEditing({ name: '', kind: 'amount', value: 500, appliesTo: 'the registration fee', expiry: { kind: 'days', days: 14 }, shareable: true, prefix: 'MEL' })}><Icon name="plus" size={14} /> New voucher</button>}
@@ -108,11 +109,12 @@ export default function VouchersTab({ data, refresh, notify, onCampaign }: { dat
                         <td>{ago(v.issuedAt)}</td>
                         <td>{day(v.expiresAt)}</td>
                         <td>{v.referred.length || <em>—</em>}</td>
-                        <td>{v.status === 'redeemed' ? <Chip tone="good">Used {v.redeemedAt ? ago(v.redeemedAt) : ''}</Chip> : v.status === 'cancelled' ? <Chip tone="muted">Cancelled</Chip> : expired ? <Chip tone="muted">Expired</Chip> : <Chip tone="brand">Valid</Chip>}</td>
-                        <td>{can && v.status === 'issued' && !expired && (
+                        <td>{v.status === 'redeemed' ? <Chip tone="good" title={v.usedLate ? 'The team honoured it after it expired' : undefined}>Used{v.usedLate ? ' after it expired' : ''} {v.redeemedAt ? ago(v.redeemedAt) : ''}</Chip> : v.status === 'cancelled' ? <Chip tone="muted">Cancelled</Chip> : expired ? <Chip tone="muted">Expired</Chip> : <Chip tone="brand">Valid</Chip>}</td>
+                        <td>{can && v.status === 'issued' && (
                           <span className="nu-acts" style={{ padding: 0, flexWrap: 'nowrap' }}>
-                            <button type="button" className="btn btn-sm btn-outline" onClick={() => act({ action: 'redeemVoucher', code: v.code }, `${v.code} is marked as used.`)}>Used</button>
-                            <button type="button" className="btn btn-sm btn-ghost" onClick={() => { if (confirm(`Cancel ${v.code}?`)) void act({ action: 'cancelVoucher', code: v.code }, 'Cancelled.'); }}>Cancel</button>
+                            {/* Expired, but the team honoured it: it can still be marked used, and says so. */}
+                            <button type="button" className="btn btn-sm btn-outline" onClick={() => { if (!expired || confirm(`${v.code} expired on ${day(v.expiresAt)}. Mark it as used anyway (the team honoured it)?`)) void act({ action: 'redeemVoucher', code: v.code }, expired ? `${v.code} is marked as used, after it expired.` : `${v.code} is marked as used.`); }}>Used</button>
+                            {!expired && <button type="button" className="btn btn-sm btn-ghost" onClick={() => { if (confirm(`Cancel ${v.code}?`)) void act({ action: 'cancelVoucher', code: v.code }, 'Cancelled.'); }}>Cancel</button>}
                           </span>
                         )}</td>
                       </tr>

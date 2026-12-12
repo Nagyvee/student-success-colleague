@@ -469,6 +469,9 @@ test('a person gives leads with points to an advisor: most points first, never a
   process.env.SENDING_PAUSED = 'true';
   assert.equal(r.given, 2);
   assert.deepEqual(r.kept.map((x) => x.name), ['Busy Elsewhere'], 'someone already working them keeps them');
+  // Said as it is: with that person, left with them (no brief went on their lead).
+  assert.equal(r.kept[0].words, 'already with Siphumezo Vuke in the dialer (Contacted - Whatsapp): left with them');
+  assert.equal(m.rec.getRecord(L, 'busy@example.com')!.fields.dialer_status, 'already with Siphumezo Vuke in the dialer (Contacted - Whatsapp): left with them');
   const sent = handoffs.filter((h) => h.assign_to === 'ag-1');
   assert.equal(sent.length, 3);
   assert.match(String(sent[0].source_detail), /^Thuso sent: 3\+ points, last 14 days, chosen by Nigel Virimai/);

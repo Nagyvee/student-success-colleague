@@ -224,7 +224,12 @@ export async function giveInDialer(sourceId: string, key: string, o: { assignTo:
   const s = handoffSettings(tenantId);
   const brief = leadBrief(rec, { reason: 'hot' }, `Thuso sent: ${rec.name} has ${rec.fields.engagement_score || '0'} points and has not said yes yet. ${o.by} chose them for ${o.to} (${o.why}). Call to help them decide.`);
   const r = await handOverInDialer(s, rec, { notes: brief, sourceDetail: `Thuso sent: ${o.why}, chosen by ${o.by}`, qualifiedAt: new Date().toISOString(), assignTo: o.assignTo });
-  const words = await noteHandOver(sourceId, key, r);
+  let words = await noteHandOver(sourceId, key, r);
+  // Someone else has them in the dialer: the dialer leaves them with that person, untouched.
+  if (r.ok && r.outcome === 'kept' && r.assigned && r.assigned.id !== o.assignTo) {
+    words = `already with ${r.assigned.name} in the dialer${r.stage ? ` (${r.stage})` : ''}: left with them`;
+    setRecordField(sourceId, key, 'dialer_status', words);
+  }
   noteJourney(sourceId, key, { dir: 'note', ch: 'dialer', title: r.ok && r.assigned?.id === o.assignTo ? `${o.by} gave them to ${o.to} in the dialer` : `${o.by} chose them for ${o.to}: ${words}`, detail: o.why, by: o.by });
   if (r.ok) {
     setRecordField(sourceId, key, 'dialer_sent_to', o.to);

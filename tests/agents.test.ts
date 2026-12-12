@@ -245,8 +245,16 @@ test('a hot-lead agent takes the lead over, gives a voucher (code made by the sy
   assert.match(friend.fields.source, /Referral from Ayesha Khan/);
 
   // Used at enrolment, once.
-  assert.equal(v.redeemVoucher(rec.fields.voucher_code, 'test').error, undefined);
+  const used = v.redeemVoucher(rec.fields.voucher_code, 'test');
+  assert.equal(used.error, undefined);
+  assert.equal(used.voucher!.usedLate, undefined, 'used in time');
   assert.match(v.redeemVoucher(rec.fields.voucher_code, 'test').error || '', /Already used/);
+
+  // Expired, but the team honoured it (they paid with it the day after): it can still be marked used, and says so.
+  const late = v.issueVoucher(thanks, m.rec.getRecord('src_leads', 'sizwe@example.com')!);
+  const after = v.redeemVoucher(late.code, 'Nigel', late.expiresAt + 86_400_000);
+  assert.equal(after.error, undefined);
+  assert.deepEqual([after.voucher!.status, after.voucher!.usedLate], ['redeemed', true]);
 }));
 
 test('every job has unique step ids (a repeat would send a run to the wrong step)', () => T(() => {

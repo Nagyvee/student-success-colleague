@@ -256,6 +256,8 @@ export interface Voucher {
   status: 'issued' | 'redeemed' | 'cancelled';
   redeemedAt?: number;
   redeemedBy?: string;
+  /** Used after it had expired: the team honoured it anyway. */
+  usedLate?: boolean;
   /** Friends who claimed it through the share link (lead keys). */
   referred: string[];
   /** Given to a team member's sample lead: never counted. */

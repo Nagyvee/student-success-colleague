@@ -182,20 +182,22 @@ export function deleteOffer(id: string): boolean {
   return offerDoc.get().length < before;
 }
 
-/** The team marks a code as used (at enrolment). */
-export function redeemVoucher(code: string, by: string): { voucher: Voucher | null; error?: string } {
+/** The team marks a code as used (at enrolment). One that had expired can be too: the team honoured it, and it
+ *  says so. */
+export function redeemVoucher(code: string, by: string, now = Date.now()): { voucher: Voucher | null; error?: string } {
   const v = findVoucher(code);
   if (!v) return { voucher: null, error: 'No voucher with that code.' };
   if (v.status === 'redeemed') return { voucher: v, error: `Already used on ${dateText(v.redeemedAt || 0)}.` };
   if (v.status === 'cancelled') return { voucher: v, error: 'That voucher was cancelled.' };
   v.status = 'redeemed';
-  v.redeemedAt = Date.now();
+  v.redeemedAt = now;
   v.redeemedBy = by;
+  if (v.expiresAt < now) v.usedLate = true;
   voucherDoc.save();
   const o = getOffer(v.offerId);
   if (o) { o.stats.redeemed++; offerDoc.save(); }
   if (getRecord(v.sourceId, v.leadKey)) setRecordField(v.sourceId, v.leadKey, 'voucher_redeemed', 'yes');
-  log('system', 'approve', `Voucher ${v.code} used (${v.leadName}).`);
+  log('system', 'approve', `Voucher ${v.code} used (${v.leadName})${v.usedLate ? `, after it expired on ${dateText(v.expiresAt)}` : ''}.`);
   return { voucher: v };
 }
 
