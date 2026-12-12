@@ -101,6 +101,13 @@ export default function SettingsTab({ data, act }: { data: Overview; act: Act })
         <Switch on={f.watchOn} set={(v) => set('watchOn', v)} title="Look at the team's companies once a week">Each company marked &quot;learn from it only&quot; (the Dream 100 and the team&apos;s lists) gets one web search a week for news, adverts or announcements that show a sign. What is new goes to whoever owns it, in the Ideal companies tab and the B2B channel. About ${data.watch.usd.toFixed(0)} a month for {data.watch.total} companies, inside the month&apos;s limit, after the day&apos;s research. Thuso never writes to them.</Switch>
       </Card>
 
+      <Card icon="calendar" title="Closed for a break" sub="While companies are shut, nobody reads a first email. From the first day to the day before it opens again Thuso does no research, sends no first emails, asks no second person and posts no call list; anyone who writes still gets an answer, and the days do not count towards any wait. Public holidays are skipped on their own.">
+        <div className="nu-form">
+          <label className="field"><span>Closed from</span><input type="date" {...text('closedFrom')} /></label>
+          <label className="field"><span>Open again on</span><input type="date" {...text('openOn')} /></label>
+        </div>
+      </Card>
+
       <Card icon="chat" title="How we speak" sub="The AI follows this in every email. An email with words from the second list is never sent until a person changes it.">
         <div className="nu-form">
           <label className="field is-full"><span>How we speak, and to whom about what</span><textarea {...area('rules', 7)} placeholder="To a head of learning: completion and reporting first…" /></label>

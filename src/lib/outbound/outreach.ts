@@ -12,7 +12,7 @@ import { postHandover, postNote } from './discord';
 import { generalAddress, onList, secondOn, type Company, type Magnet, type Message, type Qualified } from './types';
 import { outOfDate } from './clock';
 import { trackedLink } from './calendly';
-import { askReady, blockedReason, companies, countedTo, isWeekday, log, missingForSending, nid, runState, saveCompany, saveRun, sastDay, sastHour, setStage, settings, told } from './store';
+import { askReady, blockedReason, closedOn, companies, countedTo, isWeekday, isWorkday, log, missingForSending, nid, openMs, runState, saveCompany, saveRun, sastDay, sastHour, setStage, settings, told } from './store';
 
 /* The conversation.
  *
@@ -332,8 +332,11 @@ export async function pumpSend(tenantId = currentTenantId(), now = Date.now()): 
     const why = (x: { c: Company; m: Message }) => notFit(x.c, x.m, tenantId, now) || (isBackup(x.m) ? "it is Thuso's plain backup, not written for them; Thuso asks the AI again" : '');
     const held = due.find((x) => why(x));
     if (held) { held.m.status = 'draft'; held.m.error = `Not sent: ${why(held)}.`; saveCompany(held.c); return 0; }
-    const answer = due.filter((x) => x.m.kind !== 'first').sort((a, b) => a.m.at - b.m.at)[0];
+    // On a public holiday or in a break only answers to people who wrote go: first emails and check-ins wait.
+    const work = isWorkday(now, tenantId);
+    const answer = due.filter((x) => x.m.kind !== 'first' && (work || x.m.kind === 'reply')).sort((a, b) => a.m.at - b.m.at)[0];
     if (answer) return (await sendMessage(answer.c, answer.m, tenantId, now)).ok ? 1 : 0;
+    if (!work) return 0;
     const today = run.sentDay === sastDay(now) ? run.sentToday : 0;
     // Never a burst: 7 to 18 minutes between first emails, not the same each time.
     const gap = (7 + (Math.floor(run.lastSendAt / 60_000) % 12)) * 60_000;
@@ -374,7 +377,8 @@ const drafting = new Set<string>();
 
 /** The next approved company without a first email gets one. Called by the pump, one at a time. */
 export async function draftNext(tenantId = currentTenantId()): Promise<Company | null> {
-  if (drafting.has(tenantId)) return null;
+  // Not in a break: an email written now would wait weeks and read like it.
+  if (drafting.has(tenantId) || closedOn(Date.now(), tenantId)) return null;
   // Asked in Discord: the week's good ones get their first email written now, so a tick there is all it takes.
   const s = settings(tenantId);
   if (askReady(s)) {
@@ -527,8 +531,9 @@ export async function keepWarm(tenantId = currentTenantId(), now = Date.now()): 
   let n = 0;
   for (const c of companies(tenantId)) {
     // Never while a call is still planned ("call again in a month").
-    if (c.stage === 'contacted' && c.consent === 'asked' && (c.contactedAt || now) < now - NO_ANSWER && !(c.call && !c.call.done && c.call.due)) { setStage(c, 'lost', { lostReason: c.call?.done ? `No answer (${c.call.done})` : 'No answer' }); continue; }
-    if ((c.stage !== 'talking' && c.stage !== 'qualified') || c.consent !== 'yes' || c.nurtured >= MAX_NURTURE || (c.lastAt || now) > now - QUIET) continue;
+    // A break does not count: they had no chance to answer while it lasted.
+    if (c.stage === 'contacted' && c.consent === 'asked' && openMs(c.contactedAt || now, now, tenantId) > NO_ANSWER && !(c.call && !c.call.done && c.call.due)) { setStage(c, 'lost', { lostReason: c.call?.done ? `No answer (${c.call.done})` : 'No answer' }); continue; }
+    if ((c.stage !== 'talking' && c.stage !== 'qualified') || c.consent !== 'yes' || c.nurtured >= MAX_NURTURE || closedOn(now, tenantId) || openMs(c.lastAt || now, now, tenantId) < QUIET) continue;
     if (c.thread.some((m) => m.status === 'draft' || m.status === 'ready') || c.thread.filter((m) => m.status === 'sent' || m.status === 'in').at(-1)?.who !== 'us') continue;
     if (mayNotWrite(c, 'nurture', tenantId)) continue;
     const m = await writeNurture(c, tenantId);

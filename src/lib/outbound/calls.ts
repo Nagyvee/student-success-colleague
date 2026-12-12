@@ -2,7 +2,7 @@ import { currentTenantId } from '@/lib/auth/tenantContext';
 import { getAcademyContext } from '@/lib/auth/accounts';
 import { callCards, postCards } from './discord';
 import { handleReply, stopFor } from './outreach';
-import { companies, isWeekday, log, runState, sastDay, sastHour, saveCompany, saveRun, settings } from './store';
+import { companies, isWorkday, log, runState, sastDay, sastHour, saveCompany, saveRun, settings } from './store';
 import { peopleOf, secondOn, type CallOutcome, type Company, type OutboundSettings } from './types';
 
 /* No answer to the one email: a person calls.
@@ -21,17 +21,17 @@ import { peopleOf, secondOn, type CallOutcome, type Company, type OutboundSettin
 
 const DAY = 86_400_000;
 
-/** Working days (Monday to Friday, South Africa) after `from`'s day, up to and including `now`'s. */
+/** Working days (Monday to Friday, South Africa, less public holidays and a break in Settings) after `from`'s day, up to and including `now`'s. */
 export function workingDaysSince(from: number, now = Date.now()): number {
   let n = 0;
-  for (let t = from + DAY; sastDay(t) <= sastDay(now); t += DAY) if (isWeekday(t)) n++;
+  for (let t = from + DAY; sastDay(t) <= sastDay(now); t += DAY) if (isWorkday(t)) n++;
   return n;
 }
 
 /** The moment `days` working days from now have passed (the start of that working day, 07:00). */
 export function afterWorkingDays(days: number, now = Date.now()): number {
   let t = now;
-  for (let left = days; left > 0;) { t += DAY; if (isWeekday(t)) left--; }
+  for (let left = days; left > 0;) { t += DAY; if (isWorkday(t)) left--; }
   return Date.parse(`${sastDay(t)}T05:00:00Z`);
 }
 
@@ -132,7 +132,7 @@ export async function noteCall(c: Company, outcome: CallOutcome, by: string, not
 export async function postCalls(tenantId = currentTenantId(), now = Date.now()): Promise<number> {
   const s = settings(tenantId);
   const run = runState(tenantId);
-  if (!s.callAfterDays || !isWeekday(now) || sastHour(now) < Math.max(8, s.hour) || run.callPostedDay === sastDay(now)) return 0;
+  if (!s.callAfterDays || !isWorkday(now, tenantId) || sastHour(now) < Math.max(8, s.hour) || run.callPostedDay === sastDay(now)) return 0;
   const due = dueCalls(tenantId, now);
   run.callPostedDay = sastDay(now);
   saveRun(tenantId);

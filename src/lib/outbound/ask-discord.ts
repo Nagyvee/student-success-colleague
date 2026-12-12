@@ -4,7 +4,7 @@ import { publicUrl } from '@/lib/engine/store';
 import { discordUserId, isDiscordHook } from '@/lib/nurture/qualify';
 import { postBody } from './discord';
 import { MAX_TRIES, draftProblems, isBackup, mayNotWrite, notFit, reject, sendingBlocked, viewUrl } from './outreach';
-import { askReady, companies, getCompany, isWeekday, log, runState, saveBot, saveCompany, saveRun, sastDay, sastHour, settings } from './store';
+import { askReady, companies, getCompany, isWorkday, log, runState, saveBot, saveCompany, saveRun, sastDay, sastHour, settings } from './store';
 import { secondDue, secondEmails } from './calls';
 import { skipSecond } from './second';
 import { generalAddress, onList, peopleOf, secondOn, type Company, type DiscordBot } from './types';
@@ -237,7 +237,7 @@ export async function postAsk(tenantId = currentTenantId(), now = Date.now()): P
   const s = settings(tenantId);
   const run = runState(tenantId);
   const today = sastDay(now);
-  if (!askReady(s) || !isWeekday(now) || sastHour(now) < s.askHour || run.askPostedDay === today) return 0;
+  if (!askReady(s) || !isWorkday(now, tenantId) || sastHour(now) < s.askHour || run.askPostedDay === today) return 0;
   if ((run.askTriedAt || 0) > now - 30 * 60_000) return 0;
   const late = sastHour(now) >= s.askHour + 2;
   if (!late && ((s.researchOn && !(run.day === today && run.done)) || stillWriting(tenantId, now))) return 0;

@@ -5,7 +5,7 @@ import { secondDue, secondEmails, workingDaysSince } from './calls';
 import { draftProblems, isBackup, mayNotWrite, retryDue, writeFirst } from './outreach';
 import { readSite } from './pages';
 import { addressesOn, atDomain } from './research';
-import { blockedReason, companies, log, room, saveCompany, settings } from './store';
+import { blockedReason, companies, isWorkday, log, room, saveCompany, settings } from './store';
 import { generalAddress, secondOn, type Company, type Contact } from './types';
 
 /* The second person at a company.
@@ -88,7 +88,8 @@ const busy = new Set<string>();
 /** One step, called by the pump: give up on emails not OK'd in time, write one that is due, or look for the next second person. */
 export async function secondStep(tenantId = currentTenantId(), now = Date.now()): Promise<string> {
   const s = settings(tenantId);
-  if (!s.secondAfterDays || busy.has(tenantId)) return '';
+  // Not on a public holiday or in a break: nobody is there to read it.
+  if (!s.secondAfterDays || busy.has(tenantId) || !isWorkday(now, tenantId)) return '';
   busy.add(tenantId);
   try {
     const all = companies(tenantId);

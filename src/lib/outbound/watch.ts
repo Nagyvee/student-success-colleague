@@ -3,7 +3,7 @@ import { getAcademyContext } from '@/lib/auth/accounts';
 import { aiReady, ask, jsonOf } from './ask';
 import { postCards, watchCards } from './discord';
 import { signAt, signsOf, seenIn } from './research';
-import { httpLink, ideals, isWeekday, log, room, runState, sastDay, sastHour, saveIdeals, saveRun, settings, told } from './store';
+import { httpLink, ideals, isWorkday, log, room, runState, sastDay, sastHour, saveIdeals, saveRun, settings, told } from './store';
 import { ownerOf, type IdealCompany, type WatchItem } from './types';
 
 /* Once a week, a look at each of the team's own companies (the Dream 100 and
@@ -96,7 +96,7 @@ export async function watchOne(x: IdealCompany, tenantId = currentTenantId(), no
 export async function watchStep(tenantId = currentTenantId(), now = Date.now()): Promise<string> {
   const s = settings(tenantId);
   const run = runState(tenantId);
-  if (!s.watchOn || !aiReady() || !isWeekday(now) || sastHour(now) < s.hour) return '';
+  if (!s.watchOn || !aiReady() || !isWorkday(now, tenantId) || sastHour(now) < s.hour) return '';
   // New companies first: the day's research (or a "Find 5 now") is done or off.
   if (run.doing || run.extra > 0 || (s.researchOn && !(run.day === sastDay(now) && run.done))) return '';
   if ((run.lastWatchAt || 0) > now - 45_000) return '';
@@ -126,7 +126,7 @@ export async function watchStep(tenantId = currentTenantId(), now = Date.now()):
 /** Once a day (from 16:00 on weekdays), what was new today, to the B2B channel, under whoever owns each company. */
 export async function postWatch(tenantId = currentTenantId(), now = Date.now()): Promise<number> {
   const run = runState(tenantId);
-  if (!isWeekday(now) || sastHour(now) < 16 || run.watchPostedDay === sastDay(now)) return 0;
+  if (!isWorkday(now, tenantId) || sastHour(now) < 16 || run.watchPostedDay === sastDay(now)) return 0;
   run.watchPostedDay = sastDay(now);
   saveRun(tenantId);
   const fresh = watched(tenantId).flatMap((x) => (x.watch?.found || []).filter((i) => sastDay(i.at) === sastDay(now)).map((i) => ({ x, i })));

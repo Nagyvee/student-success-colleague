@@ -1114,3 +1114,72 @@ test('the team\'s companies, once a week: only what is new, about them, really i
   run.lastWatchAt = 0;
   assert.equal(await w.watchStep('default', NOW + 3 * H), '', 'switched off');
 }));
+
+test('closed over the holidays: nothing new from 18 December to 11 January, answers still go, and no wait runs out in it', () => T(async () => {
+  const at = (d: string, h = 9) => Date.parse(`${d}T${String(h - 2).padStart(2, '0')}:00:00Z`);
+  const calls = await import('../src/lib/outbound/calls');
+  const second = await import('../src/lib/outbound/second');
+  // South Africa's public holidays: Easter moves, and one on a Sunday is kept on the Monday.
+  const y27 = m.st.publicHolidays(2027);
+  for (const d of ['2027-01-01', '2027-03-22', '2027-03-26', '2027-03-29', '2027-04-27', '2027-12-16', '2027-12-27']) assert.ok(y27.has(d), d);
+  assert.ok(!y27.has('2027-03-23') && !y27.has('2027-12-24'));
+  assert.ok(m.st.publicHolidays(2026).has('2026-04-03') && m.st.publicHolidays(2026).has('2026-04-06'), 'Good Friday and Family Day 2026');
+  // The break asked for on 12 December 2026 is there from the start (Settings can change it).
+  assert.deepEqual([m.st.settings().closedFrom, m.st.settings().openOn], ['2026-12-18', '2027-01-11']);
+  assert.equal(m.st.isWorkday(at('2026-12-17')), true);
+  assert.equal(m.st.isWorkday(at('2026-12-16')), false, 'Day of Reconciliation');
+  assert.equal(m.st.isWorkday(at('2026-12-18')), false);
+  assert.equal(m.st.isWorkday(at('2027-01-08')), false);
+  assert.equal(m.st.isWorkday(at('2027-01-11')), true);
+  assert.equal(calls.workingDaysSince(at('2026-12-17'), at('2027-01-13')), 3, 'only 11, 12 and 13 January count');
+  assert.equal(calls.workingDaysSince(at('2026-12-15'), at('2026-12-17')), 1, 'the 16th does not count');
+  assert.equal(m.run.researchBlocked('default', at('2026-12-21')), 'B2B is closed for the break until Monday 11 January (Settings).');
+  assert.match(m.run.researchBlocked('default', at('2026-12-19')), /closed for the break/, 'its Saturdays too');
+  assert.match(m.run.researchBlocked('default', at('2026-12-16')), /public holiday/);
+  assert.equal(await second.secondStep('default', at('2026-12-21', 10)), '');
+  assert.equal(await calls.postCalls('default', at('2026-12-21', 10)), 0);
+
+  // In it: a first email waits; an answer to someone who wrote still goes.
+  const a = m.out.approve(company({ name: 'Co A', domain: 'coa.co.za', contact: { name: '', role: '', email: 'a@coa.co.za', phone: '', source: 'x' } }), 'N');
+  a.thread.push({ id: 'f1', who: 'us', kind: 'first', subject: FIRST.subject, text: FIRST.text, at: 1, status: 'ready' });
+  m.st.saveCompany(a);
+  const b = await contacted({ name: 'Co B', domain: 'cob.co.za', contact: { name: 'Ann', role: '', email: 'ann@cob.co.za', phone: '', source: 'x' } });
+  b.thread.push({ id: 'in1', who: 'them', kind: 'in', subject: `Re: ${FIRST.subject}`, text: 'Yes, tell me more.', at: at('2026-12-21', 8), status: 'in' });
+  b.thread.push({ id: 'r1', who: 'us', kind: 'reply', subject: `Re: ${FIRST.subject}`, text: 'Hi Ann,\n\nThank you. Here is the report, and I am happy to talk it through when you are back.', at: at('2026-12-21', 8), status: 'ready' });
+  Object.assign(b, { stage: 'talking', consent: 'yes' });
+  m.st.saveCompany(b);
+  mails.length = 0;
+  assert.equal(await m.out.pumpSend('default', at('2026-12-21', 10)), 1);
+  assert.deepEqual(mails.map((x) => x.to), ['ann@cob.co.za']);
+  assert.equal(await m.out.pumpSend('default', at('2026-12-21', 11)), 0);
+  assert.equal(a.thread[0].status, 'ready', 'it waits');
+
+  // The first day: the team is told once, and an email not sent yet is written again after the break.
+  delete m.st.runState().breakTold;
+  posts.length = 0;
+  assert.equal(await m.run.startBreak('default', at('2026-12-18', 8)), 1);
+  assert.equal(a.thread.length, 0);
+  assert.match(posts.map((p) => p.content || '').join('\n'), /closed for the break from today until Monday 11 January: no research, no first emails.*1 first email not sent yet will be written again/);
+  assert.equal(await m.run.startBreak('default', at('2026-12-21', 8)), 0);
+  assert.equal(posts.length, 1, 'once');
+  m.st.saveSettings({ closedFrom: '2026-11-01', openOn: '2027-01-11' });
+  assert.equal(await m.out.draftNext(), null, 'nothing is written in it');
+  assert.equal(asked.length, 0);
+
+  // Three weeks without an answer: the break does not count.
+  m.st.saveSettings({ closedFrom: '2026-12-18', openOn: '2027-01-11' });
+  const quiet = await contacted({ name: 'Quiet Co', domain: 'quiet.co.za', contact: { name: 'Lee', role: '', email: 'lee@quiet.co.za', phone: '', source: 'x' } });
+  quiet.contactedAt = at('2026-12-10');
+  await m.out.keepWarm('default', at('2027-01-13'));
+  assert.equal(quiet.stage, 'contacted');
+  await m.out.keepWarm('default', at('2027-01-25'));
+  assert.equal(quiet.stage, 'lost');
+
+  // Settings: a date, or none; a break that ends before it starts is none.
+  m.st.saveSettings({ closedFrom: '2027-01-11', openOn: '2026-12-18' });
+  assert.deepEqual([m.st.settings().closedFrom, m.st.settings().openOn], ['', '']);
+  m.st.saveSettings({ closedFrom: 'soon', openOn: '2027-01-11' });
+  assert.deepEqual([m.st.settings().closedFrom, m.st.settings().openOn], ['', '']);
+  assert.equal(m.st.isWorkday(at('2026-12-21')), true);
+  m.st.saveSettings({ closedFrom: '2026-12-18', openOn: '2027-01-11' });
+}));

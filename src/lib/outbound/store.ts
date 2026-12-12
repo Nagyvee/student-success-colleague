@@ -26,7 +26,7 @@ export const defaults = (): OutboundSettings => ({
   sendingOn: false, checkFirst: true, checkReplies: true, sendPerDay: 5,
   smtpHost: '', smtpPort: 465, smtpUser: '', smtpPass: '', imapHost: '', fromName: '', fromTitle: '', bookingLink: '', address: '', callsWith: '',
   magnets: MAGNETS(),
-  callAfterDays: 3, secondAfterDays: 3, watchOn: true, added: [],
+  callAfterDays: 3, secondAfterDays: 3, closedFrom: '', openOn: '', watchOn: true, added: [],
 });
 
 const settingsDoc = tenantDoc<OutboundSettings>('outbound-settings', defaults);
@@ -37,6 +37,13 @@ export const BBBEE_SIGN = 'Its B-BBEE certificate expires in the next six months
 export function settings(tenantId = currentTenantId()): OutboundSettings {
   const s = settingsDoc.get(tenantId);
   for (const [k, v] of Object.entries(defaults())) if ((s as unknown as Record<string, unknown>)[k] === undefined) (s as unknown as Record<string, unknown>)[k] = v;
+  // Once (asked for on 12 December 2026): closed over the holidays, while companies are shut, from Friday 18 December
+  // until Monday 11 January. It can be changed in Settings like any other break.
+  if (!s.added?.includes('break-2026-12')) {
+    if (!s.closedFrom && sastDay() < '2027-01-11') { s.closedFrom = '2026-12-18'; s.openOn = '2027-01-11'; }
+    s.added = [...(s.added || []), 'break-2026-12'];
+    settingsDoc.save(tenantId);
+  }
   // Once: a workspace with its own signs gets the certificate one too (taken out again, it stays out).
   if (!s.added?.includes('bbbee-sign')) {
     if (s.signals.trim() && !/b-?bb?ee/i.test(s.signals)) s.signals = `${s.signals.trim()}\n${BBBEE_SIGN}`;
@@ -71,6 +78,7 @@ export const countedTo = (tenantId = currentTenantId()): string[] => { const s =
 const text = (v: unknown, old: string, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : old);
 const num = (v: unknown, old: number, min: number, max: number) => { const n = Number(v); return v !== undefined && v !== '' && Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : old; };
 const bool = (v: unknown, old: boolean) => (typeof v === 'boolean' ? v : old);
+const date = (v: unknown, old: string) => (typeof v === 'string' ? (/^\d{4}-\d{2}-\d{2}$/.test(v.trim()) ? v.trim() : '') : old);
 /** A secret that was not retyped ("••••1234") is kept; an empty one is cleared. */
 const secret = (v: unknown, old: string) => (typeof v !== 'string' || v.startsWith('••••') ? old : v.trim().slice(0, 400));
 export const httpLink = (v: unknown): string => { try { const u = new URL(String(v || '').trim()); return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString().slice(0, 500) : ''; } catch { return ''; } };
@@ -97,9 +105,13 @@ export function saveSettings(p: Partial<Record<keyof OutboundSettings, unknown>>
     smtpHost: text(p.smtpHost, s.smtpHost, 120), smtpPort: num(p.smtpPort, s.smtpPort, 1, 65535), smtpUser: text(p.smtpUser, s.smtpUser, 160), smtpPass: secret(p.smtpPass, s.smtpPass), imapHost: text(p.imapHost, s.imapHost, 120),
     fromName: text(p.fromName, s.fromName, 80), fromTitle: text(p.fromTitle, s.fromTitle, 100), bookingLink: p.bookingLink !== undefined ? httpLink(p.bookingLink) : s.bookingLink, address: text(p.address, s.address, 300), callsWith: text(p.callsWith, s.callsWith, 120),
     magnets,
-    callAfterDays: num(p.callAfterDays, s.callAfterDays, 0, 20), secondAfterDays: num(p.secondAfterDays, s.secondAfterDays, 0, 20), watchOn: bool(p.watchOn, s.watchOn), added: s.added || [],
+    callAfterDays: num(p.callAfterDays, s.callAfterDays, 0, 20), secondAfterDays: num(p.secondAfterDays, s.secondAfterDays, 0, 20),
+    closedFrom: date(p.closedFrom, s.closedFrom), openOn: date(p.openOn, s.openOn), watchOn: bool(p.watchOn, s.watchOn), added: s.added || [],
   };
   if (next.sizeMax < next.sizeMin) next.sizeMax = next.sizeMin;
+  // A break that ends before it starts is no break (rather than closed for good by a slip).
+  if (next.openOn && next.closedFrom && next.openOn <= next.closedFrom) { next.closedFrom = ''; next.openOn = ''; }
+  if (!next.closedFrom) next.openOn = '';
   settingsDoc.set(next, tenantId);
   return next;
 }
@@ -246,6 +258,55 @@ export const sastDay = (now = Date.now()) => new Date(now + SAST_MS).toISOString
 export const sastHour = (now = Date.now()) => new Date(now + SAST_MS).getUTCHours() + new Date(now + SAST_MS).getUTCMinutes() / 60;
 export const isWeekday = (now = Date.now()) => { const d = new Date(now + SAST_MS).getUTCDay(); return d !== 0 && d !== 6; };
 
+const holidays = new Map<number, Set<string>>();
+/** South Africa's public holidays in a year (YYYY-MM-DD); one on a Sunday is kept on the Monday. */
+export function publicHolidays(year: number): Set<string> {
+  const known = holidays.get(year);
+  if (known) return known;
+  // Easter Sunday (the Gregorian rule): Good Friday is two days before, Family Day the day after.
+  const a = year % 19, b = Math.floor(year / 100), c = year % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const easter = Date.UTC(year, Math.floor((h + l - 7 * m + 114) / 31) - 1, ((h + l - 7 * m + 114) % 31) + 1);
+  const iso = (t: number) => new Date(t).toISOString().slice(0, 10);
+  const out = new Set<string>([iso(easter - 2 * 86_400_000), iso(easter + 86_400_000)]);
+  for (const md of ['01-01', '03-21', '04-27', '05-01', '06-16', '08-09', '09-24', '12-16', '12-25', '12-26']) {
+    const t = Date.parse(`${year}-${md}T00:00:00Z`);
+    out.add(iso(t));
+    if (new Date(t).getUTCDay() === 0) out.add(iso(t + 86_400_000));
+  }
+  holidays.set(year, out);
+  return out;
+}
+
+/** Closed for a break (Settings) on this day? */
+export function closedOn(now = Date.now(), tenantId = currentTenantId()): boolean {
+  const s = settings(tenantId);
+  const d = sastDay(now);
+  return Boolean(s.closedFrom) && d >= s.closedFrom && (!s.openOn || d < s.openOn);
+}
+
+/** A day the B2B team works: a weekday that is not a public holiday, and not in a break. */
+export const isWorkday = (now = Date.now(), tenantId = currentTenantId()): boolean => isWeekday(now) && !publicHolidays(Number(sastDay(now).slice(0, 4))).has(sastDay(now)) && !closedOn(now, tenantId);
+
+/** "Monday 11 January", from YYYY-MM-DD. */
+export const dayName = (ymd: string) => new Intl.DateTimeFormat('en-ZA', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }).formatToParts(new Date(`${ymd}T12:00:00Z`)).filter((p) => p.type !== 'literal').map((p) => p.value).join(' ');
+
+/** Why today is not a working day, in words, or ''. */
+export function notWorking(now = Date.now(), tenantId = currentTenantId()): string {
+  const s = settings(tenantId);
+  if (closedOn(now, tenantId)) return `B2B is closed for the break${s.openOn ? ` until ${dayName(s.openOn)}` : ''} (Settings).`;
+  if (!isWeekday(now)) return 'It works on weekdays.';
+  if (!isWorkday(now, tenantId)) return 'Today is a public holiday: it carries on the next working day.';
+  return '';
+}
+
+/** Time from `from` to `now`, less the days closed for a break: a wait never runs out over a holiday. */
+export function openMs(from: number, now = Date.now(), tenantId = currentTenantId()): number {
+  let closed = 0;
+  for (let t = from; t <= now; t += 86_400_000) if (closedOn(t, tenantId)) closed++;
+  return Math.max(0, now - from - closed * 86_400_000);
+}
+
 const blankRun = (): RunState => ({ day: '', researched: 0, kept: 0, extra: 0, done: false, dry: 0, posted: false, angle: 0, doing: '', lastError: '', lastErrorAt: 0, lastSendAt: 0, sentDay: '', sentToday: 0, mail: { uidValidity: '', lastUid: 0, lastCheck: null, lastError: '' } });
 const runDoc = tenantDoc<RunState>('outbound-run', blankRun);
 export function runState(tenantId = currentTenantId()): RunState { const r = runDoc.get(tenantId); r.mail ||= blankRun().mail; return r; }
@@ -301,11 +362,11 @@ export function countCompany(tenantId = currentTenantId()) {
 /** What one company costs lately, everything included (a guess until a few were looked at). */
 export const usdEach = (s: Pick<Spend, 'lately'>): number => (s.lately && s.lately.companies >= 5 ? s.lately.usd / s.lately.companies : 0.03);
 
-/** Weekdays left in this month, today included. */
+/** Working days left in this month, today included (no public holidays, no break). */
 export function weekdaysLeft(now = Date.now()): number {
   const month = sastDay(now).slice(0, 7);
   let n = 0;
-  for (let t = now; sastDay(t).slice(0, 7) === month; t += 86_400_000) if (isWeekday(t)) n++;
+  for (let t = now; sastDay(t).slice(0, 7) === month; t += 86_400_000) if (isWorkday(t)) n++;
   return Math.max(1, n);
 }
 

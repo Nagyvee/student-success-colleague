@@ -4,7 +4,7 @@ import { currentTenantId } from '@/lib/auth/tenantContext';
 import { derivedHost, isAutomatic, replyText } from '@/lib/email/watch';
 import { safeReason } from '@/lib/engine/problems';
 import { aiReady } from './ask';
-import { postList } from './discord';
+import { postList, postNote } from './discord';
 import { bounced, draftNext, handleReply, keepWarm, pumpSend } from './outreach';
 import { discover, idealCandidates, research } from './research';
 import { writable, type Candidate, type Company, type RunState } from './types';
@@ -14,7 +14,7 @@ import { postWatch, watchStep } from './watch';
 import { postAsk } from './ask-discord';
 import { pumpBooked } from './booked';
 import { checkCalendars } from './calendar';
-import { askReady, blockedReason, companies, countCompany, domainOf, isWeekday, log, missingForResearch, pool, room, runState, sastDay, sastHour, saveCompany, savePool, saveRun, settings, spend } from './store';
+import { askReady, blockedReason, closedOn, companies, countCompany, dayName, domainOf, isWeekday, isWorkday, log, notWorking, missingForResearch, pool, room, runState, sastDay, sastHour, saveCompany, savePool, saveRun, settings, spend } from './store';
 
 /* The day.
  *
@@ -48,7 +48,8 @@ export function researchBlocked(tenantId = currentTenantId(), now = Date.now()):
   if (r.month < RESEARCH_USD + reserve(s.budgetUsd)) return `This month's $${s.budgetUsd} is spent. It carries on next month, or when you raise the limit.`;
   if (run.extra > 0) return '';
   if (!s.researchOn) return 'Daily research is switched off.';
-  if (!isWeekday(now)) return 'It looks for companies on weekdays.';
+  if (!isWeekday(now) && !closedOn(now, tenantId)) return 'It looks for companies on weekdays.';
+  if (!isWorkday(now, tenantId)) return notWorking(now, tenantId);
   if (run.day === sastDay(now) && run.done) return 'Done for today.';
   if (sastHour(now) < s.hour) return `It starts at ${String(s.hour).padStart(2, '0')}:00.`;
   if (r.today < RESEARCH_USD) return 'Today\'s share of the budget is spent.';
@@ -275,6 +276,30 @@ export async function readMailbox(tenantId = currentTenantId(), now = Date.now()
   return n;
 }
 
+/* ── A break ──────────────────────────────────────────────────────────────── */
+
+/** The first day of a break (Settings): the team is told once in Discord, and first emails not sent yet are let go,
+ *  to be written again (and OK'd again) after it, so nothing written in December goes out in January. */
+export async function startBreak(tenantId = currentTenantId(), now = Date.now()): Promise<number> {
+  const s = settings(tenantId);
+  const run = runState(tenantId);
+  if (!closedOn(now, tenantId) || run.breakTold === s.closedFrom) return 0;
+  run.breakTold = s.closedFrom;
+  saveRun(tenantId);
+  let n = 0;
+  for (const c of companies(tenantId)) {
+    const unsent = c.thread.filter((m) => m.kind === 'first' && (m.status === 'draft' || m.status === 'ready'));
+    if (!unsent.length) continue;
+    c.thread = c.thread.filter((m) => !unsent.includes(m));
+    saveCompany(c, tenantId);
+    n++;
+  }
+  const until = s.openOn ? ` until ${dayName(s.openOn)}` : '';
+  log('system', 'info', `B2B: closed for the break${until}.${n ? ` ${n} first ${n === 1 ? 'email' : 'emails'} not sent yet will be written again after it.` : ''}`);
+  await postNote(`B2B is closed for the break from today${until}: no research, no first emails, no second person, no call list. Anyone who writes to us still gets an answer.${n ? ` ${n} first ${n === 1 ? 'email' : 'emails'} not sent yet will be written again after the break, and asked about here then.` : ''}`, tenantId).catch(() => null);
+  return n;
+}
+
 /* ── The pump ─────────────────────────────────────────────────────────────── */
 
 const last = new Map<string, { research: number; draft: number; send: number; mail: number; warm: number; calls?: number; watch?: number; ask?: number; cal?: number; booked?: number; second?: number }>();
@@ -285,6 +310,7 @@ export async function pumpOutbound(tenantId = currentTenantId(), now = Date.now(
   last.set(tenantId, t);
   const s = settings(tenantId);
   const run = runState(tenantId);
+  if (s.closedFrom && run.breakTold !== s.closedFrom) await startBreak(tenantId, now).catch(() => 0);
   if ((s.researchOn || run.extra > 0) && now - t.research >= 10_000) { t.research = now; void researchStep(tenantId, now).catch(() => { /* on the page */ }); }
   if (now - t.draft >= 8_000) { t.draft = now; void draftNext(tenantId).catch(() => null); }
   // No answer from the first person: one other person at the company, found and written to (a step at a time).

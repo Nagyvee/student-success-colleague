@@ -280,6 +280,10 @@ export interface OutboundSettings {
   callAfterDays: number;
   /** Working days without an answer before one other person at the company is asked (0: never). */
   secondAfterDays: number;
+  /** Closed for a break (YYYY-MM-DD, '' for none): from this day, up to the day before `openOn`. No research, no first
+   *  emails, no call list; anyone who writes still gets an answer, and the days do not count towards any wait. */
+  closedFrom: string;
+  openOn: string;
   /** Once a week, a look at each of the team's own companies for something new (news, adverts, a certificate). */
   watchOn: boolean;
   /** One-time changes already made to these settings (so one a person undid is not made again). */
@@ -336,6 +340,8 @@ export interface RunState {
   watchPostedDay?: string;
   /** The day the companies to call were last posted to Discord. */
   callPostedDay?: string;
+  /** The break the team was told about in Discord (its first day). */
+  breakTold?: string;
   /** The day the first emails were last asked about in Discord, the last try, and what was ticked that day. */
   askPostedDay?: string;
   askTriedAt?: number;
