@@ -124,10 +124,13 @@ export async function completeWithPdf(o: CompleteOptions & { pdf: Buffer }): Pro
   }
 }
 
-/** Look at a photo and answer about it (Anthropic only). Used once per uploaded photo. */
-export async function completeWithImage(o: CompleteOptions & { image: Buffer; mime: string }): Promise<string | null> {
+/** Look at a photo and answer about it (Anthropic only). Used once per uploaded photo, and for a picture a
+ *  lead sent on WhatsApp, by its link (Anthropic fetches it; this server never does). */
+export async function completeWithImage(o: CompleteOptions & ({ image: Buffer; mime: string } | { url: string })): Promise<string | null> {
   if (provider() !== 'anthropic') return null;
-  const mt = /png/.test(o.mime) ? 'image/png' : /webp/.test(o.mime) ? 'image/webp' : /gif/.test(o.mime) ? 'image/gif' : 'image/jpeg';
+  const source = 'url' in o
+    ? { type: 'url' as const, url: o.url }
+    : { type: 'base64' as const, data: o.image.toString('base64'), media_type: /png/.test(o.mime) ? 'image/png' as const : /webp/.test(o.mime) ? 'image/webp' as const : /gif/.test(o.mime) ? 'image/gif' as const : 'image/jpeg' as const };
   const model = process.env.ANTHROPIC_MODEL || 'claude-haiku-5-5';
   const effort = /opus-5|sonnet-5|haiku-5|fable|opus-4-[678]|sonnet-4-6/.test(model) ? { output_config: { effort: 'low' as const } } : {};
   try {
@@ -136,7 +139,7 @@ export async function completeWithImage(o: CompleteOptions & { image: Buffer; mi
       model,
       max_tokens: Math.max(o.maxTokens ?? 4000, 4000),
       system: o.system,
-      messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: mt, data: o.image.toString('base64') } }, { type: 'text', text: o.prompt }] }],
+      messages: [{ role: 'user', content: [{ type: 'image', source }, { type: 'text', text: o.prompt }] }],
       ...effort,
     } as Anthropic.MessageCreateParamsNonStreaming, { timeout: o.timeoutMs ?? 40_000, maxRetries: 0 });
     if (res.stop_reason === 'refusal') return null;

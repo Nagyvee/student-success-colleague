@@ -197,6 +197,11 @@ async function standingBeforeAnswering(recs: Pick<DataRecord, 'sourceId' | 'key'
   for (const r of leads) await checkStanding(r.sourceId, r.key).catch(() => null);
 }
 
+/** Every answer is in English, whatever language they wrote or spoke in, so the team can always read the chat. */
+const IN_ENGLISH = 'Always answer in English, even when they wrote or spoke in another language.';
+/** What a voice note, picture or file looks like by the time the agent reads it (waMedia). */
+const WA_MEDIA = 'A message starting [Voice note ...] is a voice note they sent, written out for you: answer what they said, going by the meaning where a word looks wrong, and never say you cannot listen to or play it. [Sticker: ...] or [Picture: ...] says what they sent; a thumbs up or a thank you needs only a short line. Something in round brackets starting "They sent" did not come through or cannot be opened: say so in a few words and, where it matters, ask them to type it.';
+
 export async function dispatchReply(email: string, text: string, name?: string, meta: { messageId?: string; subject?: string; manual?: boolean } = {}): Promise<number> {
   const recs = findRecordsByEmail(email);
   for (const r of recs) {
@@ -222,7 +227,7 @@ export async function dispatchReply(email: string, text: string, name?: string, 
     const rec = recs.find((r) => !src || r.sourceId === src) || (src ? null : recs[0]);
     if (src && !rec) continue;
     const record: RunRecord = rec ? toRunRecord(rec) : { key: email.toLowerCase(), sourceId: null, name: name || email.split('@')[0], email, phone: '', fields: {} };
-    const r = await startAgentRun({ workflow: wf, record, trigger: 'a reply', vars: { last_reply: text.slice(0, 1500), _extra: `They just wrote (answer this): "${text.slice(0, 1500)}"`, ...(meta.messageId ? { _reply_msgid: meta.messageId } : {}), ...(meta.subject ? { _reply_subject: meta.subject.slice(0, 160) } : {}) }, force: true });
+    const r = await startAgentRun({ workflow: wf, record, trigger: 'a reply', vars: { last_reply: text.slice(0, 1500), _extra: `They just wrote (answer this): "${text.slice(0, 1500)}"\n${IN_ENGLISH}`, ...(meta.messageId ? { _reply_msgid: meta.messageId } : {}), ...(meta.subject ? { _reply_subject: meta.subject.slice(0, 160) } : {}) }, force: true });
     if (r.run) started++;
   }
   return started;
@@ -258,7 +263,7 @@ export async function dispatchWhatsAppReply(rec: DataRecord, text: string, meta:
       workflow: wf, record: toRunRecord(getRecord(rec.sourceId, rec.key) || rec), trigger: 'a WhatsApp reply', force: true, as: speaker?.name,
       vars: {
         last_reply: text.slice(0, 1500),
-        _extra: `They just wrote on WhatsApp (answer this): "${text.slice(0, 1500)}"\nYou are answering in the same WhatsApp chat: short, plain text, no subject, no links you were not given.`,
+        _extra: `They just wrote on WhatsApp (answer this): "${text.slice(0, 1500)}"\nYou are answering in the same WhatsApp chat: short, plain text, no subject, no links you were not given.\n${WA_MEDIA}\n${IN_ENGLISH}`,
         _wa_id: meta.contactId, _wa_at: String(meta.at), _wa_prev_at: prevAt ? String(prevAt) : '',
       },
     });

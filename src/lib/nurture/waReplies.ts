@@ -10,6 +10,7 @@ import { accountTrouble, manychat, samePhoneKey } from '@/lib/messaging/manychat
 import { noteFine, noteProblem } from '@/lib/engine/problems';
 import { discordWebhook, postDiscordNote } from './qualify';
 import { STOP_TAG, optOutWords } from './waTags';
+import { mediaIn, readMedia, spokenWords } from './waMedia';
 
 /* What Thuso's leads type on WhatsApp.
  *
@@ -19,7 +20,11 @@ import { STOP_TAG, optOutWords } from './waTags';
  * thought in three messages, so Thuso waits until they have stopped typing,
  * then answers once, on WhatsApp, as Naledi or Zinhle. Anything it cannot
  * answer (nobody matches, autopilot is off, an answer is stuck waiting for
- * approval) goes to the team's Discord, so nobody is left unanswered. */
+ * approval) goes to the team's Discord, so nobody is left unanswered.
+ *
+ * A voice note, picture or file arrives as a link to it (ManyChat keeps the
+ * file): before anything else, the link is replaced by what they said or
+ * showed (waMedia), so a voice note is answered like a typed message. */
 
 const log: typeof storeLog = (actor, level, text, extra = {}) => storeLog(actor, level, text, { dept: 'admissions', ...extra });
 
@@ -29,7 +34,7 @@ const inbox = tenantDoc<Record<string, Chat>>('whatsapp-inbox', () => ({}));
 export const QUIET_MS = 20_000;
 const WINDOW_MS = 23.5 * 3_600_000; // WhatsApp's 24 hours, with room to spare
 const MAX_CHATS = 500;
-const NOT_TEXT = '(They sent a voice note, picture or file, which cannot be read here.)';
+const NOT_TEXT = '(They sent something that did not come through here: perhaps a voice note, picture or file.)';
 
 export interface Incoming { id: string; phone: string; name: string; text: string }
 
@@ -97,6 +102,7 @@ export async function pumpWaReplies(tenantId = currentTenantId(), now = Date.now
   try {
     const tell = (text: string) => postDiscordNote(discordWebhook(tenantId), text);
     for (const c of due) {
+      await readLinks(c, tenantId, tell, now);
       const texts = c.texts.slice();
       const said = texts.join('\n');
       const quote = said.replace(/\s+/g, ' ').slice(0, 400);
@@ -117,9 +123,9 @@ export async function pumpWaReplies(tenantId = currentTenantId(), now = Date.now
       }
       if (rec.fields.manychat_id !== c.id) setRecordField(rec.sourceId, rec.key, 'manychat_id', c.id);
       // "Stop" is done at once, whatever else is going on, and is never argued with.
-      const out = texts.map(optOutWords).reduce((a, b) => (a === 'all' || b === 'all' ? 'all' : a || b), null);
+      const out = texts.map((t) => optOutWords(spokenWords(t))).reduce((a, b) => (a === 'all' || b === 'all' ? 'all' : a || b), null);
       if (out) { done(); await optOut(rec, c, said, out, tenantId); continue; }
-      // After a voice note ManyChat still shows their last typed message: not answered a second time.
+      // When ManyChat could not pass something on, it shows their last typed message again: not answered a second time.
       const stale = texts.length === 1 && said.length > 12 && said === rec.fields.whatsapp_last_text;
       const { dispatchWhatsAppReply } = await import('@/lib/engine/agentTriggers');
       const r = await dispatchWhatsAppReply(rec, stale ? NOT_TEXT : said, { contactId: c.id, at: c.lastAt });
@@ -144,6 +150,25 @@ export async function pumpWaReplies(tenantId = currentTenantId(), now = Date.now
     busy.delete(tenantId);
   }
   return answered;
+}
+
+/** Voice notes, pictures and files ManyChat passed as a link: what they said or showed, in place of the link.
+ *  Done once (kept if the answer has to wait); a video or document Thuso cannot open is the team's to look at. */
+async function readLinks(c: Chat, tenantId: string, tell: (text: string) => Promise<unknown>, now: number): Promise<void> {
+  for (const raw of c.texts.slice()) {
+    const media = mediaIn(raw);
+    if (!media) continue;
+    const r = await readMedia(media, tenantId, now);
+    // More may have come in meanwhile: only that message changes.
+    const at = c.texts.indexOf(raw);
+    if (at < 0) continue;
+    c.texts[at] = r.text;
+    inbox.save(tenantId);
+    log('system', 'info', `${c.name || 'A lead'} sent ${r.log} on WhatsApp.`);
+    if (media.kind === 'video' || media.kind === 'file') {
+      await tell(`💬 **WhatsApp ${media.kind === 'video' ? 'video' : 'file'}:** ${c.name || 'someone'}${c.phone ? ` (${c.phone})` : ''} sent ${media.kind === 'video' ? 'a video' : `a ${media.ext.toUpperCase()} file`}, which Thuso cannot open. Please look at it in ManyChat.`);
+    }
+  }
 }
 
 /** They asked us to stop: no more WhatsApps (or nothing at all), said once. */

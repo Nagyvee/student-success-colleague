@@ -11,7 +11,7 @@ import { currentTenantId } from '@/lib/auth/tenantContext';
  * alerts read it from here, so a thing that stopped is never just a low
  * number. */
 
-export type ProblemKey = 'whatsapp' | 'whatsapp_connect' | 'whatsapp_answer' | 'email' | 'mailbox' | 'leads' | 'leads_tabs' | 'ai' | 'voice';
+export type ProblemKey = 'whatsapp' | 'whatsapp_connect' | 'whatsapp_answer' | 'email' | 'mailbox' | 'leads' | 'leads_tabs' | 'ai' | 'voice_notes' | 'voice';
 
 interface Kind { what: string; was: string; fix: string; critical: boolean; graceMs: number }
 const MIN = 60_000;
@@ -25,6 +25,7 @@ export const KINDS: Record<ProblemKey, Kind> = {
   leads: { what: 'New leads are not coming in', was: 'New leads stopped coming in', fix: 'Check that the dialer works and that its API key in Thuso is still right.', critical: true, graceMs: 15 * MIN },
   mailbox: { what: 'Replies to our emails are not being read', was: 'Replies were not read', fix: 'Check the mailbox sign-in and that IMAP is on. Until then, answer replies by hand.', critical: true, graceMs: 20 * MIN },
   ai: { what: 'The AI is not writing', was: 'The AI stopped writing', fix: 'Check the AI account: its credit and its API key. Saved messages still go; personal ones use simple wording.', critical: true, graceMs: 30 * MIN },
+  voice_notes: { what: 'Voice notes on WhatsApp are not being written out', was: 'Voice notes were not written out', fix: 'Check the Deepgram key (DEEPGRAM_API_KEY on the server) and its credit. Until then, people who send a voice note are asked to type it.', critical: false, graceMs: 30 * MIN },
   leads_tabs: { what: 'The other lead tabs (TikTok, WhatsApp) cannot be read', was: 'The other lead tabs could not be read', fix: 'Check that the sheet is still shared.', critical: false, graceMs: 15 * MIN },
   voice: { what: 'New videos have no recorded voice', was: 'New videos had no recorded voice', fix: 'Check the voice account: its credit and its key.', critical: false, graceMs: 30 * MIN },
 };

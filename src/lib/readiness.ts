@@ -12,7 +12,7 @@ import { listMessages } from '@/lib/nurture/library';
 import { listOffers } from '@/lib/nurture/vouchers';
 import { meta as nurtureMeta } from '@/lib/nurture/store';
 import { listMedia } from '@/lib/nurture/media';
-import { ttsProvider, voiceError } from '@/lib/media/tts';
+import { deepgramKey, ttsProvider, voiceError } from '@/lib/media/tts';
 import { ESCALATION_LABEL, ESCALATION_TYPES } from '@/lib/escalation';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -127,9 +127,12 @@ export function readiness(tenantId = currentTenantId(), db: DbState = { configur
       href: '/workspace#data-sources',
     },
     {
-      id: 'voice', label: 'Voice for videos (Deepgram)',
-      state: !ttsProvider() || voiceError() ? 'todo' : 'ok',
-      detail: !ttsProvider() ? 'Not set: the presenter is silent on many phones (they only get captions).' : voiceError() ? `Set, but the last try failed: ${voiceError()}.` : 'Set.',
+      id: 'voice', label: 'Voice (Deepgram): videos and WhatsApp voice notes',
+      state: !ttsProvider() || voiceError() || !deepgramKey() ? 'todo' : 'ok',
+      detail: !ttsProvider() ? 'Not set: the presenter is silent on many phones (they only get captions), and voice notes on WhatsApp cannot be written out, so people are asked to type.'
+        : voiceError() ? `Set, but the last try failed: ${voiceError()}.`
+          : !deepgramKey() ? 'Videos have a voice, but voice notes on WhatsApp need a Deepgram key to be written out.'
+            : 'Set: videos have a voice, and voice notes on WhatsApp are written out for the answer.',
       fix: ttsProvider() ? 'Check the Deepgram key and its credit.' : 'Set DEEPGRAM_API_KEY on the server and restart Thuso.',
     },
     {

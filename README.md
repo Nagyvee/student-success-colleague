@@ -271,7 +271,7 @@ Copy `.env.example` to `.env.local`. The important variables:
 | `SMTP_*`, `EMAIL_FROM` | Real email (still only with Live Outreach on). |
 | `DATABASE_URL` | Postgres, so runs, records and settings survive redeploys. |
 | `PUBLIC_BASE_URL` | Where lesson and test links open (reachable from a phone). |
-| `ELEVENLABS_API_KEY` / `OPENAI_API_KEY` / `DEEPGRAM_API_KEY` | A natural voice for the video lessons (else the browser's voice). |
+| `ELEVENLABS_API_KEY` / `OPENAI_API_KEY` / `DEEPGRAM_API_KEY` | A natural voice for the video lessons (else the browser's voice). Deepgram also writes out WhatsApp voice notes (any language it knows; answers are always in English). |
 | `DIALER_URL`, `DIALER_API_KEY` | AI phone calls. |
 | `ALLOW_SIGNUPS=false` | Stop strangers registering workspaces on your server. |
 | `AGENT_WAIT_SCALE` | Testing only: `360` makes a 1-hour wait take 10 seconds. |
