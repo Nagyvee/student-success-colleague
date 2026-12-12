@@ -82,6 +82,10 @@ export interface Message {
   backup?: string;
   /** How many times the AI was asked to write this first email. */
   tries?: number;
+  /** The address it went to (set when it is sent; the company's contact may change to a second person). */
+  to?: string;
+  /** The first email to the second person at the company (second.ts). */
+  second?: boolean;
 }
 
 /** What a company told us, read from its replies. */
@@ -139,6 +143,10 @@ export interface Company {
   brief?: CallBrief;
   /** What came of the call, from whoever was on it. */
   result?: CallResult;
+  /** Other people its own pages give an address for, read with the research: the second person comes from here. */
+  others?: Contact[];
+  /** No answer from the first person: one other person there is asked once (two a company at most). */
+  second?: SecondPerson;
   notes: string;
   said: Qualified;
   summary: string;
@@ -157,6 +165,26 @@ export interface Watch { checkedAt: number; seen: string[]; found: WatchItem[] }
 
 /** Who on the team a company belongs to, from its note ("the team is working it (Nkosi)"), or ''. */
 export const ownerOf = (note: string): string => /working it \(([^)]{2,40})\)/i.exec(note)?.[1].trim() || '';
+
+/**
+ * The second person at a company. POPIA lets us ask each person once, so when the first says nothing, one other
+ * person there (an address on its own pages) gets one first email of their own; then a person calls. From the
+ * moment one is found, the company's contact is the second person, and the first is kept here.
+ */
+export interface SecondPerson {
+  /** Who was asked first, and when. */
+  first: Contact;
+  firstAt: number;
+  /** When Thuso looked for the second person. */
+  at: number;
+  /** Nobody else could be found, or their address came back: why. The company goes to the call list as before. */
+  none?: string;
+  /** The team chose not to write to them (in Discord or on the page), or it was not OK'd in time: who, or why. */
+  skipped?: string;
+}
+
+/** Is a second person being written to (found, and not given up on)? */
+export const secondOn = (c: { second?: SecondPerson }): boolean => Boolean(c.second && !c.second.none && !c.second.skipped);
 
 /** What a call after a silence came to. */
 export type CallOutcome = 'interested' | 'later' | 'no_answer' | 'not_interested' | 'wrong_number';
@@ -250,6 +278,8 @@ export interface OutboundSettings {
   magnets: Magnet[];
   /** Working days without an answer to the first email before a person calls them (0: never). */
   callAfterDays: number;
+  /** Working days without an answer before one other person at the company is asked (0: never). */
+  secondAfterDays: number;
   /** Once a week, a look at each of the team's own companies for something new (news, adverts, a certificate). */
   watchOn: boolean;
   /** One-time changes already made to these settings (so one a person undid is not made again). */

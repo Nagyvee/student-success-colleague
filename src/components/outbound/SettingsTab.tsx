@@ -10,7 +10,7 @@ import type { Act } from './OutboundClient';
  * it writes from. Both switches are off until someone turns them on. */
 
 /** What a setup file may fill in: never a switch, a password or a webhook. */
-const FROM_FILE = ['services', 'about', 'ideal', 'profile', 'searchIdeas', 'signals', 'rules', 'never', 'sectors', 'provinces', 'sizeMin', 'sizeMax', 'avoid', 'perDay', 'showPerDay', 'minScore', 'budgetUsd', 'hour', 'fromName', 'fromTitle', 'callsWith', 'bookingLink', 'address', 'magnets', 'callAfterDays', 'watchOn'] as const;
+const FROM_FILE = ['services', 'about', 'ideal', 'profile', 'searchIdeas', 'signals', 'rules', 'never', 'sectors', 'provinces', 'sizeMin', 'sizeMax', 'avoid', 'perDay', 'showPerDay', 'minScore', 'budgetUsd', 'hour', 'fromName', 'fromTitle', 'callsWith', 'bookingLink', 'address', 'magnets', 'callAfterDays', 'secondAfterDays', 'watchOn'] as const;
 
 function Card({ icon, title, sub, children }: { icon: IconName; title: string; sub: string; children: ReactNode }) {
   return <section className="pg-card"><div className="pg-card-h"><div><h2><Icon name={icon} size={16} /> {title}</h2><p className="pg-sub">{sub}</p></div></div>{children}</section>;
@@ -95,7 +95,8 @@ export default function SettingsTab({ data, act }: { data: Overview; act: Act })
 
       <Card icon="phoneCall" title="Calls and the team's companies" sub="What a person does after Thuso's one email, and a weekly look at the companies your team is already working.">
         <div className="nu-form">
-          <label className="field"><span>Call after this many working days without an answer (0: never)</span><input {...num('callAfterDays')} min={0} max={20} /></label>
+          <label className="field"><span>Ask one other person at the company after this many working days without an answer (0: never)</span><input {...num('secondAfterDays')} min={0} max={20} /></label>
+          <label className="field"><span>Then call after this many working days without an answer (0: never)</span><input {...num('callAfterDays')} min={0} max={20} /></label>
         </div>
         <Switch on={f.watchOn} set={(v) => set('watchOn', v)} title="Look at the team's companies once a week">Each company marked &quot;learn from it only&quot; (the Dream 100 and the team&apos;s lists) gets one web search a week for news, adverts or announcements that show a sign. What is new goes to whoever owns it, in the Ideal companies tab and the B2B channel. About ${data.watch.usd.toFixed(0)} a month for {data.watch.total} companies, inside the month&apos;s limit, after the day&apos;s research. Thuso never writes to them.</Switch>
       </Card>

@@ -111,7 +111,7 @@ function Today({ data, act, open, go }: { data: Overview; act: Act; open: (id: s
           <div className="ob-rows">
             {check.map((c) => (
               <button key={c.id} type="button" className="ob-row" onClick={() => open(c.id)}>
-                <b>{c.name}</b><span>{c.answered ? 'Our answer to what they wrote' : c.consent === 'yes' ? 'Keeping warm' : 'The first email'}</span><span className="ob-dim">{c.contact.name || c.contact.email}</span><Icon name="chevronRight" size={15} />
+                <b>{c.name}</b><span>{c.answered ? 'Our answer to what they wrote' : c.consent === 'yes' ? 'Keeping warm' : c.second?.on ? 'A second person there' : 'The first email'}</span><span className="ob-dim">{c.contact.name || c.contact.email}</span><Icon name="chevronRight" size={15} />
               </button>
             ))}
           </div>
@@ -121,7 +121,7 @@ function Today({ data, act, open, go }: { data: Overview; act: Act; open: (id: s
       {data.calls.length > 0 && (
         <section className="pg-card">
           <div className="pg-card-h">
-            <div><h2><Icon name="phoneCall" size={16} /> Call them ({data.calls.length})</h2><p className="pg-sub">No answer to our email after {data.callAfterDays} working days. We may email a company only once before it answers, so a person calls instead. Each one has its number, who to ask for, and what to say. Say what came of the call: interested sends them what we offered, by email.</p></div>
+            <div><h2><Icon name="phoneCall" size={16} /> Call them ({data.calls.length})</h2><p className="pg-sub">No answer to our email after {data.callAfterDays} working days{data.secondAfterDays ? ', nor from the one other person there we wrote to (when its pages gave one)' : ''}. We may email each person only once before they answer, two people a company at most, so a person calls instead. Each one has its number, who to ask for, and what to say. Say what came of the call: interested sends them what we offered, by email.</p></div>
           </div>
           <div className="ob-calls">{data.calls.map((c) => <CallRow key={c.id} c={c} act={act} open={() => open(c.id)} />)}</div>
         </section>

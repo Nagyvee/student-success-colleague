@@ -69,6 +69,7 @@ export default function CompanyPanel({ id, data, act, onClose }: { id: string; d
             {c.scoreWhy && <p className="ob-dim">{c.scoreWhy}</p>}
             {c.facts.length > 0 && <><h4>What we know, and where it says so</h4><ul className="ob-list">{c.facts.map((f) => <li key={f.url + f.text}><span>{f.text} <a href={f.url} target="_blank" rel="noopener noreferrer nofollow" title={f.url}><Icon name="external" size={12} /></a></span></li>)}</ul></>}
             {c.bbbee && <p className="ob-dim"><Icon name="badgeCheck" size={12} /> B-BBEE certificate{c.bbbee.level ? `: Level ${c.bbbee.level}` : ''}, expires {c.bbbee.expires} <a href={c.bbbee.url} target="_blank" rel="noopener noreferrer nofollow">(the certificate)</a></p>}
+            {c.second && <p className="ob-dim"><Icon name="mail" size={12} /> No answer from {c.second.first} after the first email ({new Date(c.second.firstAt).toLocaleDateString('en-ZA', { day: 'numeric', month: 'long' })}). {c.second.on ? `One other person there, ${c.contact.name || c.contact.email}, is asked once.` : c.second.none ? `Nobody else to ask: ${c.second.none}. It goes to the call list.` : `No second person: ${c.second.skipped}. It goes to the call list.`}</p>}
             {c.call?.last && <p className="ob-dim"><Icon name="phoneCall" size={12} /> Called by {c.call.last.by}: {c.call.last.outcome.replace('_', ' ')}{c.call.last.note ? ` (${c.call.last.note})` : ''}{c.call.done ? `. ${c.call.done.charAt(0).toUpperCase()}${c.call.done.slice(1)}.` : ''}</p>}
             {Object.values(c.said).some(Boolean) && <><h4>What they told us</h4><dl className="ob-said">{([['need', 'Need'], ['people', 'People'], ['timing', 'When'], ['budget', 'Budget'], ['decider', 'Decides']] as const).filter(([k]) => c.said[k]).map(([k, l]) => <div key={k}><dt>{l}</dt><dd>{c.said[k]}</dd></div>)}</dl></>}
           </section>
@@ -81,10 +82,10 @@ export default function CompanyPanel({ id, data, act, onClose }: { id: string; d
           {!c.thread.length && !writing && <p className="ob-dim">{c.stage === 'approved' && !c.contact.email ? 'Add an email address and Thuso writes the first email.' : 'Nothing yet.'}</p>}
           <div className="ob-thread">
             {c.thread.map((m) => (m.status === 'draft' || m.status === 'ready')
-              ? <Draft key={`${m.id}${m.status}${m.text.length}`} m={m} data={data} go={go} why={c.why} first={m.kind === 'first'} />
+              ? <Draft key={`${m.id}${m.status}${m.text.length}`} m={m} data={data} go={go} why={c.why} first={m.kind === 'first'} second={m.kind === 'first' && Boolean(c.second?.on)} />
               : (
                 <div key={m.id} className={`ob-msg ${m.who}`}>
-                  <header><b>{m.who === 'us' ? 'Us' : m.by || c.contact.name || c.name}</b><span>{m.status === 'failed' ? 'Not sent' : when(m.at)}</span></header>
+                  <header><b>{m.who === 'us' ? (m.to ? `Us, to ${m.to}` : 'Us') : m.by || c.contact.name || c.name}</b><span>{m.status === 'failed' ? 'Not sent' : when(m.at)}</span></header>
                   {m.who === 'us' && <p className="ob-subj">{m.subject}</p>}
                   <p>{m.text}</p>
                   {m.error && <p className="ob-con"><Icon name="warn" size={12} /> {m.error}</p>}
@@ -127,7 +128,7 @@ function Edit({ c, go }: { c: CompanyDetail; go: Act }) {
 
 type DraftMessage = CompanyDetail['thread'][number];
 
-function Draft({ m, data, go, why, first }: { m: DraftMessage; data: Overview; go: Act; why: string; first: boolean }) {
+function Draft({ m, data, go, why, first, second = false }: { m: DraftMessage; data: Overview; go: Act; why: string; first: boolean; second?: boolean }) {
   const [subject, setSubject] = useState(m.subject);
   const [text, setText] = useState(m.text);
   const [magnets, setMagnets] = useState<string[]>(m.magnets || []);
@@ -139,7 +140,7 @@ function Draft({ m, data, go, why, first }: { m: DraftMessage; data: Overview; g
   const gifts = [...data.settings.magnets.filter((x) => x.on && x.link).map((x) => ({ id: x.id, name: x.name })), ...(data.settings.bookingLink ? [{ id: 'booking', name: 'Booking link' }] : [])];
   return (
     <div className={`ob-draft${m.status === 'ready' ? ' ready' : ''}`}>
-      <header><b>{first ? 'The first email' : 'Our answer'}</b><Chip tone={m.status === 'ready' ? 'brand' : 'warn'}>{m.status === 'ready' ? 'Goes when it is due' : 'Check it'}</Chip></header>
+      <header><b>{first ? (second ? 'The first email to a second person there' : 'The first email') : 'Our answer'}</b><Chip tone={m.status === 'ready' ? 'brand' : 'warn'}>{m.status === 'ready' ? 'Goes when it is due' : 'Check it'}</Chip></header>
       {m.error && <p className="ob-con"><Icon name="warn" size={12} /> {m.error}</p>}
       {first && <label className="field"><span>Subject</span><input value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={140} disabled={m.status === 'ready'} /></label>}
       <label className="field"><span>Email</span><textarea className="ob-body" value={text} onChange={(e) => setText(e.target.value)} disabled={m.status === 'ready'} /></label>

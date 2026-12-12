@@ -3,7 +3,7 @@ import { getAcademyContext } from '@/lib/auth/accounts';
 import { parseCsv } from '@/lib/lms/sheet';
 import { ask, jsonOf, type Answer } from './ask';
 import { around, readPage, readSite } from './pages';
-import { CALL_RESULTS, generalAddress, REJECT_REASONS, type Candidate, type Company, type Fact, type IdealCompany, type OutboundSettings } from './types';
+import { CALL_RESULTS, generalAddress, REJECT_REASONS, type Candidate, type Company, type Contact, type Fact, type IdealCompany, type OutboundSettings } from './types';
 import { avoidList, blankCompany, blockedReason, companies, domainOf, httpLink, ideals, nameKey, nid, runState, saveIdeals, saveRun, saveSettings, theirOwnSite, told } from './store';
 
 /* Finding companies that look like our ideal ones.
@@ -329,8 +329,9 @@ export function bestPhone(a: Pick<Answer, 'pages'>, said: string): string {
   return all.find((x) => digits(x).length === 10) || '';
 }
 
-/** The best address its own pages give: the named person's, then HR or careers, then info@, and sales@ only when nothing else is there. */
-export function bestAddress(a: Pick<Answer, 'pages'>, domain: string, person: string, said: string): { email: string; source: string } {
+/** Every address its own pages give, best first: the named person's, then HR or careers, then info@, then anyone
+ *  else's, and sales@ or support@ last (rank 4). */
+export function addressesOn(a: Pick<Answer, 'pages'>, domain: string, person: string, said: string): { email: string; source: string; rank: number }[] {
   const own = (d: string) => Boolean(domain) && (d === domain || d.endsWith(`.${domain}`) || domain.endsWith(`.${d}`));
   const words = person.toLowerCase().split(/\s+/).filter((x) => x.length > 2);
   const found: { email: string; source: string; rank: number }[] = [];
@@ -347,8 +348,35 @@ export function bestAddress(a: Pick<Answer, 'pages'>, domain: string, person: st
       found.push({ email, source: url, rank });
     }
   }
-  const best = found.sort((x, y) => x.rank - y.rank)[0];
+  return found.sort((x, y) => x.rank - y.rank);
+}
+
+/** The best address its own pages give: the named person's, then HR or careers, then info@, and sales@ only when nothing else is there. */
+export function bestAddress(a: Pick<Answer, 'pages'>, domain: string, person: string, said: string): { email: string; source: string } {
+  const best = addressesOn(a, domain, person, said)[0];
   return best ? { email: best.email, source: best.source } : { email: '', source: '' };
+}
+
+/** The most other people kept for a company. */
+const OTHERS = 3;
+
+/** An address at the company's own domain (or one of its own subdomains): a partner's or supplier's on its page is not someone there. */
+export const atDomain = (email: string, domain: string): boolean => { const d = (email.split('@')[1] || '').toLowerCase(); return Boolean(domain) && (d === domain || d.endsWith(`.${domain}`)); };
+
+/**
+ * The other people its own pages give an address for (never the one written to, never sales@ or support@): the
+ * ones the AI named first, with their name and role, then the other addresses. Each is really on one of its pages.
+ */
+export function otherPeople(a: Pick<Answer, 'pages'>, domain: string, first: string, named: unknown): Contact[] {
+  const on = addressesOn(a, domain, '', '').filter((x) => x.rank < 4 && x.email !== first.toLowerCase() && atDomain(x.email, domain));
+  const out: Contact[] = [];
+  for (const x of (Array.isArray(named) ? named : []).slice(0, 6) as Record<string, unknown>[]) {
+    const email = (str(x?.email, 120).match(EMAIL)?.[0] || '').toLowerCase();
+    const at = on.find((y) => y.email === email);
+    if (at && !out.some((y) => y.email === email)) out.push({ name: str(x?.name, 80), role: str(x?.role, 80), email, phone: '', source: at.source });
+  }
+  for (const x of on) if (!out.some((y) => y.email === x.email)) out.push({ name: '', role: '', email: x.email, phone: '', source: x.source });
+  return out.slice(0, OTHERS);
 }
 /** Is this address really written on a page we read? ("info (at) acme.co.za" counts.) */
 export function onAPage(a: Pick<Answer, 'pages'>, email: string): string {
@@ -359,7 +387,7 @@ export function onAPage(a: Pick<Answer, 'pages'>, email: string): string {
 
 /** What is asked about a company, and how it is scored. */
 const answerIn = (open: { id: string }[]) => `End with one JSON object in a code block:
-{"name": "as they write it", "what": "what they do, one sentence", "sector": "what it really does, in two or three words", "city": "", "province": "", "employees": "the number only, as the source says: 'about 80' or '50-100', or ''", "facts": [{"text": "one specific, recent fact, the strongest first", "sign": the number of the sign it shows, or 0 when it shows none (its size, offices, age or products show none), "url": "the page it is on"}], "fit": ["up to 3 reasons they would train people with us"], "concerns": "what speaks against it, one short sentence, or ''", "service": "what we would offer first, in two to six words", "sellsTraining": true when it sells training, runs an academy for others, or is a recruiter or staffing firm, else false, "magnet": "${open.map((x) => x.id).join('" or "') || ''}", "like": ["up to 2 of our ideal companies it resembles"], "contact": {"name": "who decides on training (HR, L&D, operations or the owner), if a page names them", "role": "", "email": "their address or the company's general one (HR or info rather than sales), only if it is written on a page", "phone": ""}, "score": 1-10, "scoreWhy": "one line", "bbbee": {"level": "only from a B-BBEE certificate you opened, else leave this object empty", "expires": "YYYY-MM-DD it expires", "url": "the certificate's address"}}
+{"name": "as they write it", "what": "what they do, one sentence", "sector": "what it really does, in two or three words", "city": "", "province": "", "employees": "the number only, as the source says: 'about 80' or '50-100', or ''", "facts": [{"text": "one specific, recent fact, the strongest first", "sign": the number of the sign it shows, or 0 when it shows none (its size, offices, age or products show none), "url": "the page it is on"}], "fit": ["up to 3 reasons they would train people with us"], "concerns": "what speaks against it, one short sentence, or ''", "service": "what we would offer first, in two to six words", "sellsTraining": true when it sells training, runs an academy for others, or is a recruiter or staffing firm, else false, "magnet": "${open.map((x) => x.id).join('" or "') || ''}", "like": ["up to 2 of our ideal companies it resembles"], "contact": {"name": "who decides on training (HR, L&D, operations or the owner), if a page names them", "role": "", "email": "their address or the company's general one (HR or info rather than sales), only if it is written on a page", "phone": ""}, "others": [{"name": "", "role": "", "email": "up to 2 other people there who may decide on training or pass it on (HR, a manager, a director), only with an address written on a page; [] when there are none"}], "score": 1-10, "scoreWhy": "one line", "bbbee": {"level": "only from a B-BBEE certificate you opened, else leave this object empty", "expires": "YYYY-MM-DD it expires", "url": "the certificate's address"}}
 Score: 8 or more for a strong sign in the last year (AI, new systems, technical hiring, or a learnership in IT, data or digital work), the right size and someone to write to; 7 for a strong sign and the right size; 6 for any other clear sign in the last year. A sign is about this company itself (its own pages, or news or an advert about it), never a guide or list about its whole industry. A size nobody publishes lowers nothing, unless something shows it is far outside ours. 5 or less when it only fits on paper or the sign is older; 4 or less when training is decided abroad or by a bigger group, or its own training department does it all. If the website does not work or it is not a South African company, answer {"score": 0, "scoreWhy": "why"}.`;
 
 /** Worth a paid search to check it. */
@@ -440,6 +468,8 @@ export async function research(cand: Candidate, tenantId = currentTenantId()): P
     facts, fit: list(j.fit, 3, 200), concerns: brief(j.concerns, 240), service: brief(str(j.service).split(/[(;:]/)[0], 60).trim(), magnetId: open.some((x) => x.id === j.magnet) ? String(j.magnet) : open[0]?.id || '',
     like: list(j.like, 2, 120).filter((x) => like.some((y) => nameKey(y) === nameKey(x))),
     contact: { name: str(c.name, 80), role: str(c.role, 80), email: pick.email, phone: bestPhone(a, str(c.phone, 40)), source: pick.source }, score, scoreWhy: str(j.scoreWhy, 240),
+    // Who else there could be asked, if the first person says nothing (from the same pages: nothing more is paid for).
+    others: pick.email ? otherPeople(a, cand.domain, pick.email, j.others) : [],
     ...(bee.cert ? { bbbee: bee.cert } : {}),
   });
   return { company, why: '' };

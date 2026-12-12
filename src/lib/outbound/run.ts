@@ -9,6 +9,7 @@ import { bounced, draftNext, handleReply, keepWarm, pumpSend } from './outreach'
 import { discover, idealCandidates, research } from './research';
 import { writable, type Candidate, type Company, type RunState } from './types';
 import { postCalls } from './calls';
+import { secondStep } from './second';
 import { postWatch, watchStep } from './watch';
 import { postAsk } from './ask-discord';
 import { pumpBooked } from './booked';
@@ -212,7 +213,7 @@ export function companyFor(o: { from: string; refs: string[] }, tenantId = curre
   const from = o.from.toLowerCase();
   const domain = domainOf(from.split('@')[1]);
   return asked.find((c) => c.thread.some((m) => m.messageId && o.refs.includes(m.messageId)))
-    || asked.find((c) => c.contact.email === from)
+    || asked.find((c) => c.contact.email === from || c.second?.first.email === from)
     || (domain && !FREE.test(`${domain}.`) ? asked.find((c) => c.domain === domain) || null : null);
 }
 
@@ -276,7 +277,7 @@ export async function readMailbox(tenantId = currentTenantId(), now = Date.now()
 
 /* ── The pump ─────────────────────────────────────────────────────────────── */
 
-const last = new Map<string, { research: number; draft: number; send: number; mail: number; warm: number; calls?: number; watch?: number; ask?: number; cal?: number; booked?: number }>();
+const last = new Map<string, { research: number; draft: number; send: number; mail: number; warm: number; calls?: number; watch?: number; ask?: number; cal?: number; booked?: number; second?: number }>();
 
 /** Called every few seconds by the always-on pump; does nothing until someone switched something on. */
 export async function pumpOutbound(tenantId = currentTenantId(), now = Date.now()): Promise<void> {
@@ -286,6 +287,8 @@ export async function pumpOutbound(tenantId = currentTenantId(), now = Date.now(
   const run = runState(tenantId);
   if ((s.researchOn || run.extra > 0) && now - t.research >= 10_000) { t.research = now; void researchStep(tenantId, now).catch(() => { /* on the page */ }); }
   if (now - t.draft >= 8_000) { t.draft = now; void draftNext(tenantId).catch(() => null); }
+  // No answer from the first person: one other person at the company, found and written to (a step at a time).
+  if (s.secondAfterDays && now - (t.second || 0) >= 20_000) { t.second = now; void secondStep(tenantId, now).catch(() => ''); }
   if (s.sendingOn && now - t.send >= 60_000) { t.send = now; await pumpSend(tenantId, now).catch(() => 0); }
   // Someone asked may answer long after sending was switched off.
   if (now - t.mail >= 60_000) { t.mail = now; await readMailbox(tenantId, now).catch(() => 0); }

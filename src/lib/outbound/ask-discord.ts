@@ -5,7 +5,9 @@ import { discordUserId, isDiscordHook } from '@/lib/nurture/qualify';
 import { postBody } from './discord';
 import { MAX_TRIES, draftProblems, isBackup, mayNotWrite, notFit, reject, sendingBlocked, viewUrl } from './outreach';
 import { askReady, companies, getCompany, isWeekday, log, runState, saveBot, saveCompany, saveRun, sastDay, sastHour, settings } from './store';
-import { onList, peopleOf, type Company, type DiscordBot } from './types';
+import { secondDue, secondEmails } from './calls';
+import { skipSecond } from './second';
+import { generalAddress, onList, peopleOf, secondOn, type Company, type DiscordBot } from './types';
 
 /* Asking the team in Discord which first emails may go.
  *
@@ -24,7 +26,9 @@ const API = 'https://discord.com/api/v10';
 /** View channel, send messages, embed links, read message history. */
 const PERMISSIONS = 1024 + 2048 + 16384 + 65536;
 /** Discord shows 25 choices in a list at most; fewer keeps the message short. */
-const MOST = 15;
+const MOST = 20;
+/** More than this many: one short line each (the link has the rest), so a day's first emails and second people fit in one message. */
+const LONG = 12;
 
 // Text from the web never formats our message or pings anyone.
 export const plain = (t: string, max = 200) => t.replace(/[*_~`|<>[\]()@#]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -118,21 +122,24 @@ export function signedByDiscord(publicKeyHex: string, signature: string, timesta
 
 const draftOf = (c: Company) => c.thread.find((m) => m.kind === 'first' && m.status === 'draft');
 
-/** Companies whose first email is written for them and waits for a person, best first. Thuso's plain backup is
- *  never asked about here: a tick sends it as it is, and nobody would have read it. */
+/** Companies whose first email is written for them and waits for a person, best first (a second person at a company
+ *  that did not answer, too). Thuso's plain backup is never asked about here: a tick sends it as it is, and nobody
+ *  would have read it. */
 export function waiting(tenantId = currentTenantId()): Company[] {
-  return companies(tenantId).filter((c) => { const m = draftOf(c); return c.stage === 'approved' && m && !isBackup(m) && !mayNotWrite(c, 'first', tenantId); })
+  return companies(tenantId).filter((c) => { const m = draftOf(c); return (c.stage === 'approved' || secondOn(c)) && m && !isBackup(m) && !mayNotWrite(c, 'first', tenantId); })
     .sort((a, b) => b.score - a.score || b.foundAt - a.foundAt);
 }
 
 /** Approved, but their first email is Thuso's plain backup: the AI is asked again. */
-const rewriting = (tenantId: string) => companies(tenantId).filter((c) => { const m = c.stage === 'approved' && c.thread.find((x) => x.kind === 'first' && (x.status === 'draft' || x.status === 'ready')); return m && isBackup(m) && !mayNotWrite(c, 'first', tenantId); });
+const rewriting = (tenantId: string) => companies(tenantId).filter((c) => { const m = (c.stage === 'approved' || secondOn(c)) && c.thread.find((x) => x.kind === 'first' && (x.status === 'draft' || x.status === 'ready')); return m && isBackup(m) && !mayNotWrite(c, 'first', tenantId); });
 
 /** Still being written: the week's good ones not yet approved, approved without a first email, or a backup the AI is asked about again. */
 function stillWriting(tenantId: string, now: number): boolean {
   const s = settings(tenantId);
   const since = sastDay(now - 7 * 86_400_000);
-  return companies(tenantId).some((c) => !mayNotWrite(c, 'first', tenantId) && ((c.stage === 'found' && onList(c, s) && c.listedOn >= since) || (c.stage === 'approved' && !c.thread.some((m) => m.kind === 'first' && m.status !== 'failed'))))
+  return companies(tenantId).some((c) => !mayNotWrite(c, 'first', tenantId) && ((c.stage === 'found' && onList(c, s) && c.listedOn >= since) || (c.stage === 'approved' && !c.thread.some((m) => m.kind === 'first' && m.status !== 'failed')) || (secondOn(c) && !secondEmails(c).some((m) => m.status !== 'failed'))))
+    // A second person still to be looked for this morning.
+    || companies(tenantId).some((c) => secondDue(c, s, now))
     || rewriting(tenantId).some((c) => c.thread.some((m) => m.kind === 'first' && (m.tries || 1) < MAX_TRIES));
 }
 
@@ -146,6 +153,15 @@ function fit(lines: string[], max: number): string {
 
 const where = (c: Company) => [c.city || c.province, peopleOf(c.size)].filter(Boolean).map((x) => plain(x, 50)).join(' · ');
 const whyNow = (c: Company) => plain(c.facts.find((f) => f.sign)?.text || c.fit[0] || c.scoreWhy || c.what, 150);
+/** "info@acme.co.za said nothing since Monday 7 December: now to Thandi, HR Manager". */
+const secondLine = (c: Company) => {
+  if (!secondOn(c) || !c.second) return '';
+  const first = c.second.first;
+  const was = first.name || (generalAddress(first.email) ? `the general inbox (${first.email})` : first.email);
+  const now = [c.contact.name, c.contact.role].filter(Boolean).join(', ') || c.contact.email;
+  const on = new Intl.DateTimeFormat('en-ZA', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Africa/Johannesburg' }).formatToParts(new Date(c.second.firstAt)).filter((p) => p.type !== 'literal').map((p) => p.value).join(' ');
+  return plain(`Second person: no answer from ${was} since ${on}, so this goes to ${now}`, 220);
+};
 
 /** The message: two lines a company, a link to everything, and the two lists to tick. */
 export function askCard(tenantId = currentTenantId(), now = Date.now(), notes: string[] = []): Record<string, unknown> {
@@ -155,9 +171,12 @@ export function askCard(tenantId = currentTenantId(), now = Date.now(), notes: s
   // As many as fit whole in one message (a cut link would not open).
   const list: Company[] = [];
   const lines: string[] = [];
+  const short = all.length > LONG;
   for (const c of all.slice(0, MOST)) {
-    const line = `**${list.length + 1}. ${plain(c.name, 70)}** · ${c.score}/10${where(c) ? ` · ${where(c)}` : ''}\n${whyNow(c)} · ${link(viewUrl(c, tenantId, now), 'Research and email')}`;
-    if ([...lines, line].join('\n\n').length > 4000) break;
+    const line = short
+      ? `**${list.length + 1}. ${plain(c.name, 60)}** · ${c.score}/10${secondOn(c) ? ' · second person' : ''} · ${link(viewUrl(c, tenantId, now), 'Research and email')}`
+      : `**${list.length + 1}. ${plain(c.name, 70)}** · ${c.score}/10${where(c) ? ` · ${where(c)}` : ''}\n${secondLine(c) || whyNow(c)} · ${link(viewUrl(c, tenantId, now), 'Research and email')}`;
+    if ([...lines, line].join(short ? '\n' : '\n\n').length > 4000) break;
     list.push(c);
     lines.push(line);
   }
@@ -167,12 +186,12 @@ export function askCard(tenantId = currentTenantId(), now = Date.now(), notes: s
   const again = rewriting(tenantId).length;
   // A choice in a list never pings or formats anything: only shortened.
   const flat = (t: string) => t.replace(/\s+/g, ' ').trim().slice(0, 100);
-  const options = (withEmail: boolean) => list.map((c) => ({ label: flat(c.name) || c.id, value: c.id, description: flat(withEmail ? `${c.score}/10 · to ${c.contact.email}` : `${c.score}/10${where(c) ? ` · ${where(c)}` : ''}`) }));
+  const options = (withEmail: boolean) => list.map((c) => ({ label: flat(c.name) || c.id, value: c.id, description: flat(withEmail ? `${c.score}/10 · ${secondOn(c) ? 'second person: ' : ''}to ${c.contact.email}` : secondOn(c) ? `Not the second person: call them instead` : `${c.score}/10${where(c) ? ` · ${where(c)}` : ''}`) }));
   const embeds: Record<string, unknown>[] = [];
   if (list.length) {
     embeds.push({
       title: `${list.length} first ${list.length === 1 ? 'email' : 'emails'} to OK`, url: page(tenantId), color: 0xff7300,
-      description: lines.join('\n\n'),
+      description: lines.join(short ? '\n' : '\n\n'),
       footer: { text: `${all.length > list.length ? `${all.length - list.length} more in Thuso · ` : ''}${again ? `${again} more once the AI has written their email · ` : ''}${blocked ? `Not sent yet: ${blocked}` : `What you tick goes on weekdays from 08:30 to 16:30, ${s.sendPerDay} a day.`}`.slice(0, 2000) },
     });
   }
@@ -279,6 +298,12 @@ export function onInteraction(i: Interaction, tenantId = currentTenantId(), now 
       run.askDone.lines.push(`OK'd by ${name}: ${link(viewUrl(c, tenantId, now), plain(c.name, 80))} · ${c.score}/10`);
       log('system', 'info', `B2B: ${name} OK'd the first email to ${c.name} in Discord.`);
     } else {
+      // A second person: not written to, and the company is called instead (it is never "not for us" once written to).
+      if (secondOn(c) && draftOf(c)) {
+        skipSecond(c, `${name} chose not to, in Discord`, tenantId);
+        run.askDone.lines.push(`No second person (${name}): ${link(viewUrl(c, tenantId, now), plain(c.name, 80))}, called instead`);
+        continue;
+      }
       if (c.contactedAt || !['found', 'approved'].includes(c.stage)) { notes.push(`${c.name}: it was written to already`); continue; }
       reject(c, 'Not a real fit', by);
       run.askDone.lines.push(`Not for us (${name}): ${link(viewUrl(c, tenantId, now), plain(c.name, 80))}`);

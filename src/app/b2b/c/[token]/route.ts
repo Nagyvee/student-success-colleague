@@ -5,7 +5,8 @@ import { callUrl } from '@/lib/outbound/booked';
 import { compose, isBackup, readView } from '@/lib/outbound/outreach';
 import { getCompany, sastDay } from '@/lib/outbound/store';
 import { a, day, esc, footer, host, htmlPage as html, researchSections } from '@/lib/outbound/view-html';
-import { peopleOf, type Company } from '@/lib/outbound/types';
+import { secondEmails } from '@/lib/outbound/calls';
+import { peopleOf, secondOn, type Company } from '@/lib/outbound/types';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -14,8 +15,18 @@ export const runtime = 'nodejs';
  * opens without signing in, for a year, from a signed link. Reading it
  * changes nothing. Not for search engines. */
 
+/** The email this page is about: the second person's, when one is being asked, else the first. */
+const emailOf = (c: Company) => (secondOn(c) ? secondEmails(c).find((m) => m.status !== 'failed') : undefined) || c.thread.find((m) => m.kind === 'first' && m.who === 'us' && m.status !== 'failed');
+
 function status(c: Company): string {
-  const first = c.thread.find((m) => m.kind === 'first' && m.who === 'us');
+  const first = secondOn(c) ? secondEmails(c).find((m) => m.status !== 'failed') : c.thread.find((m) => m.kind === 'first' && m.who === 'us');
+  if (secondOn(c) && c.second && c.consent !== 'no') {
+    const lead = `No answer from ${c.second.first.name || c.second.first.email} since ${day(c.second.firstAt)}, so one other person there is asked, once.`;
+    if (!first) return `${lead} Their email is being written.`;
+    if (first.status === 'sent') return `${lead} It went on ${day(first.at)}.${c.thread.some((m) => m.who === 'them') ? ' They have answered: see Thuso.' : ''}`;
+    if (isBackup(first)) return `${lead} This email is Thuso's plain backup, not yet written for them: Thuso asks the AI again.`;
+    return `${lead} ${first.status === 'ready' ? `OK'd${first.by ? ` by ${first.by}` : ''}: it goes on a weekday between 08:30 and 16:30.` : 'Waiting for an OK: tick it in the B2B channel in Discord, or OK it in Thuso.'}`;
+  }
   if (c.stage === 'rejected') return `Not for us${c.decidedBy ? ` (${c.decidedBy})` : ''}.`;
   if (c.consent === 'no') return 'They asked us not to write.';
   if (c.booked && !c.booked.cancelledAt) return 'A call is booked with them: see the call brief.';
@@ -27,7 +38,7 @@ function status(c: Company): string {
 }
 
 function view(c: Company): string {
-  const first = c.thread.find((m) => m.kind === 'first' && m.who === 'us' && m.status !== 'failed');
+  const first = emailOf(c);
   const e = first ? compose(c, first) : null;
   // Their own stop link is in every email: here it is only named, so nobody stops them by trying it.
   const mail = e ? e.text.split(e.stop).join('[their link to stop our emails]') : '';
@@ -38,7 +49,7 @@ function view(c: Company): string {
 <section><p class="status">${esc(status(c))}${c.booked && !c.booked.cancelledAt ? ` ${a(callUrl(c), 'The call brief')}` : ''}</p>${c.what ? `<p>${esc(c.what)}</p>` : ''}${c.scoreWhy ? `<p class="src">Why ${c.score}/10: ${esc(c.scoreWhy)}</p>` : ''}</section>
 ${researchSections(c)}
 <section><h2>Who it goes to</h2><p>${esc(who || 'The company')}${c.contact.email ? ` · ${esc(c.contact.email)}` : ' · no address yet'}${c.contact.source && /^https?:/.test(c.contact.source) ? ` <span class="src">(found on ${a(c.contact.source, host(c.contact.source))})</span>` : ''}</p></section>
-${e ? `<section><h2>The first email</h2><p class="subj">${esc(e.subject)}</p><div class="mail">${esc(mail)}</div></section>` : ''}
+${e ? `<section><h2>${secondOn(c) ? 'The email to the second person' : 'The first email'}</h2><p class="subj">${esc(e.subject)}</p><div class="mail">${esc(mail)}</div></section>` : ''}
 </main>`;
 }
 

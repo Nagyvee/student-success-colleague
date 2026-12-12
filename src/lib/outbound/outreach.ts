@@ -9,7 +9,7 @@ import { safeReason } from '@/lib/engine/problems';
 import { noEmoji } from '@/lib/ai/llm';
 import { HAIKU, SONNET, ask, jsonOf } from './ask';
 import { postHandover, postNote } from './discord';
-import { generalAddress, onList, type Company, type Magnet, type Message, type Qualified } from './types';
+import { generalAddress, onList, secondOn, type Company, type Magnet, type Message, type Qualified } from './types';
 import { outOfDate } from './clock';
 import { trackedLink } from './calendly';
 import { askReady, blockedReason, companies, countedTo, isWeekday, log, missingForSending, nid, runState, saveCompany, saveRun, sastDay, sastHour, setStage, settings, told } from './store';
@@ -94,8 +94,16 @@ export function mayNotWrite(c: Company, kind: Message['kind'], tenantId = curren
   const stop = blockedReason(c, tenantId, c.id);
   if (stop && !stop.startsWith('already here')) return stop;
   if (kind === 'first') {
-    if (c.consent !== 'none' || c.thread.some((m) => m.who === 'us' && m.status === 'sent')) return 'they were asked once already';
-    const asked = companies(tenantId).find((x) => x.id !== c.id && x.contactedAt && (x.contact.email === c.contact.email || (c.domain && x.domain === c.domain)));
+    if (secondOn(c)) {
+      // The one other person at a company whose first person said nothing: asked once too, and nobody after them.
+      const me = c.contact.email.toLowerCase();
+      const asked = c.thread.filter((m) => m.who === 'us' && m.kind === 'first' && m.status === 'sent');
+      if (c.consent !== 'asked' || c.thread.some((m) => m.who === 'them')) return 'they answered, so the conversation is with them';
+      if (c.stage !== 'contacted') return 'it is no longer waiting for an answer';
+      if (me === c.second!.first.email.toLowerCase() || asked.some((m) => (m.to || c.second!.first.email).toLowerCase() === me)) return 'they were asked once already';
+      if (asked.length >= 2) return 'two people there were asked already';
+    } else if (c.consent !== 'none' || c.thread.some((m) => m.who === 'us' && m.status === 'sent')) return 'they were asked once already';
+    const asked = companies(tenantId).find((x) => x.id !== c.id && x.contactedAt && (x.contact.email === c.contact.email || x.second?.first.email === c.contact.email || (c.domain && x.domain === c.domain)));
     if (asked) return `someone at ${asked.name} was asked already`;
     return '';
   }
@@ -145,6 +153,9 @@ export function cleanText(t: string): string {
 const offerOf = (c: Company): Magnet | null => { const s = told(); const open = s.magnets.filter((m) => m.on && m.when === 'open'); return open.find((m) => m.id === c.magnetId) || open[0] || null; };
 export const writerModel = (tenantId = currentTenantId()) => (settings(tenantId).writer === 'sonnet' ? SONNET : HAIKU);
 
+/** "Monday 7 December". */
+const saidDay = (t: number) => new Intl.DateTimeFormat('en-ZA', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Africa/Johannesburg' }).formatToParts(new Date(t)).filter((p) => p.type !== 'literal').map((p) => p.value).join(' ');
+
 const newMessage = (o: Pick<Message, 'kind' | 'subject' | 'text'> & Partial<Message>): Message => ({ id: nid('m'), who: 'us', at: Date.now(), status: 'draft', ...o });
 
 function voice(c: Company): string {
@@ -164,12 +175,15 @@ export async function writeFirst(c: Company): Promise<Message> {
   const who = c.contact.name ? `${c.contact.name}${c.contact.role ? ` (${c.contact.role})` : ''}` : 'whoever looks after training or HR';
   const passOn = general ? `\nIt goes to a general inbox (${c.contact.email}), so it starts with "${hello(c, true)}": just before the question, add one short line asking whoever reads it to pass it to ${who}.` : '';
   const passedOn = (t: string) => !general || /pass (it|this)|forward/i.test(t);
+  // A second person there: we may say, once and lightly, that we wrote to someone else first.
+  const earlier = secondOn(c) && c.second ? (c.second.first.name ? c.second.first.name.split(/\s+/)[0] : generalAddress(c.second.first.email) ? 'your general inbox' : 'a colleague of yours') : '';
+  const second = earlier ? `\nThis is a different person from the one we wrote to on ${saidDay(c.second!.firstAt)} (${earlier === 'a colleague of yours' ? c.second!.first.email : earlier}), who did not answer. It is their first email from us. You may say so in one short, easy line in paragraph 2 or 3, for example "I wrote to ${earlier} last week, but you may be the right person for this." Never a complaint, never "following up" or "circling back", and never more than that line about it.` : '';
   // A second try says what was wrong with the first.
   for (let i = 0; i < 2; i++) {
     try {
       const a = await ask({
         model: writerModel(), maxTokens: 3000, system: voice(c),
-        prompt: `Write the only email we may send before they answer. We may ask once: may we send them "${name}"${offer?.about ? ` (${offer.about})` : ''}?\n\nTrue things about them (use one, the most telling):\n${c.facts.map((f) => `- ${f.text}`).join('\n')}\nWhy they might train people: ${c.fit.join('; ')}\nWhat we might offer later (do not pitch it now): ${c.service}\n\nStart with "${hello(c, true)}", then three short paragraphs, 55 to 95 words in all:\n1. The one thing you read about them, plainly ("I saw that ..."). One sentence. Never explain their own business to them, or what it means.\n2. Who we are and what we train people in, in a few words, one way it may touch their work, said as a possibility, and one or two concrete things in ${name} that someone in their job could use, taken only from what is in brackets above.\n3. One short question: shall I send it?\nWrite as one person ("I" for yourself, "we" for the academy), in short everyday sentences you would say aloud. Concrete things, no abstract ones. Name at most two things from ${name}, never a list. Never say or hint that we do the kind of training they already run, unless What we sell says so. Do not ask for a call. Do not sign it.${passOn}\n\nThe tone, from an email to another company (copy how it sounds, never what it says):\n"I saw that you opened a second warehouse in May and are hiring ten junior planners.\n\nI'm with ${getAcademyContext().academyName}. We train people in data and software. If you are training the new planners, our free guide may help: it has a checklist for choosing who to take on.\n\nShall I send it to you?"${wrong.length ? `\nYour last try had: ${wrong.join('; ')}. Write it without that.` : ''}\nJSON only: {"subject": "under 60 characters, specific to them, no capitals for effect", "text": "paragraphs separated by \\n\\n"}`,
+        prompt: `Write the only email we may send before they answer. We may ask once: may we send them "${name}"${offer?.about ? ` (${offer.about})` : ''}?\n\nTrue things about them (use one, the most telling):\n${c.facts.map((f) => `- ${f.text}`).join('\n')}\nWhy they might train people: ${c.fit.join('; ')}\nWhat we might offer later (do not pitch it now): ${c.service}\n\nStart with "${hello(c, true)}", then three short paragraphs, 55 to 95 words in all:\n1. The one thing you read about them, plainly ("I saw that ..."). One sentence. Never explain their own business to them, or what it means.\n2. Who we are and what we train people in, in a few words, one way it may touch their work, said as a possibility, and one or two concrete things in ${name} that someone in their job could use, taken only from what is in brackets above.\n3. One short question: shall I send it?\nWrite as one person ("I" for yourself, "we" for the academy), in short everyday sentences you would say aloud. Concrete things, no abstract ones. Name at most two things from ${name}, never a list. Never say or hint that we do the kind of training they already run, unless What we sell says so. Do not ask for a call. Do not sign it.${passOn}${second}\n\nThe tone, from an email to another company (copy how it sounds, never what it says):\n"I saw that you opened a second warehouse in May and are hiring ten junior planners.\n\nI'm with ${getAcademyContext().academyName}. We train people in data and software. If you are training the new planners, our free guide may help: it has a checklist for choosing who to take on.\n\nShall I send it to you?"${wrong.length ? `\nYour last try had: ${wrong.join('; ')}. Write it without that.` : ''}\nJSON only: {"subject": "under 60 characters, specific to them, no capitals for effect", "text": "paragraphs separated by \\n\\n"}`,
       });
       const j = jsonOf<{ subject?: string; text?: string }>(a);
       subject = String(j?.subject || '').replace(/\s+/g, ' ').trim().slice(0, 90);
@@ -201,7 +215,7 @@ export async function writeFirst(c: Company): Promise<Message> {
     const backup = failed || (problems.length ? `the AI's email had ${problems.join(', ')}` : 'the AI gave no email');
     const about = (offer?.about || '').split(/(?<=\.)\s+/)[0].replace(/\.$/, '');
     subject = `${name} for ${shortName(c.name)}`.slice(0, 88);
-    text = `${hello(c, true)}\n\nI was reading about ${shortName(c.name)}${c.city ? ` in ${c.city}` : ''}. I'm with ${getAcademyContext().academyName}, and we train companies' people in practical technology skills.\n\nWe have put together ${name.replace(/^The /, 'the ')}${about ? `: ${about.charAt(0).toLowerCase()}${about.slice(1)}` : ''}.${general ? ` If this is not yours, could you pass it to ${who}?` : ''} May I send it to you?`;
+    text = `${hello(c, true)}\n\nI was reading about ${shortName(c.name)}${c.city ? ` in ${c.city}` : ''}. I'm with ${getAcademyContext().academyName}, and we train companies' people in practical technology skills.${earlier ? ` I wrote to ${earlier} last week, but you may be the right person for this.` : ''}\n\nWe have put together ${name.replace(/^The /, 'the ')}${about ? `: ${about.charAt(0).toLowerCase()}${about.slice(1)}` : ''}.${general ? ` If this is not yours, could you pass it to ${who}?` : ''} May I send it to you?`;
     log('system', 'error', `B2B: the first email to ${c.name} is Thuso's plain backup, because ${backup}. Thuso asks the AI again later; until then it is not asked about in Discord.`);
     return newMessage({ kind: 'first', subject, text, backup, error: `Thuso's plain backup, not written for them: ${backup}. Thuso asks the AI again by itself; or change it here.` });
   }
@@ -272,7 +286,7 @@ export async function sendMessage(c: Company, m: Message, tenantId = currentTena
       ...(lastIn?.messageId ? { inReplyTo: lastIn.messageId, references: before.map((x) => x.messageId!).slice(-10) } : {}),
       headers: { 'List-Unsubscribe': `<${e.stop}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' },
     });
-    Object.assign(m, { status: 'sent', at: now, messageId: (info as { messageId?: string })?.messageId || undefined, error: undefined });
+    Object.assign(m, { status: 'sent', at: now, to: c.contact.email, messageId: (info as { messageId?: string })?.messageId || undefined, error: undefined });
     run.lastSendAt = now;
     c.lastAt = now;
     if (m.kind === 'first') {
@@ -324,7 +338,8 @@ export async function pumpSend(tenantId = currentTenantId(), now = Date.now()): 
     // Never a burst: 7 to 18 minutes between first emails, not the same each time.
     const gap = (7 + (Math.floor(run.lastSendAt / 60_000) % 12)) * 60_000;
     if (today >= s.sendPerDay || now - run.lastSendAt < gap) return 0;
-    const first = due.filter((x) => x.m.kind === 'first').sort((a, b) => b.c.score - a.c.score)[0];
+    // A second person first: their email follows the first person's by a few days, and is given up on when it waits too long.
+    const first = due.filter((x) => x.m.kind === 'first').sort((a, b) => Number(secondOn(b.c)) - Number(secondOn(a.c)) || b.c.score - a.c.score)[0];
     if (!first) return 0;
     return (await sendMessage(first.c, first.m, tenantId, now)).ok ? 1 : 0;
   } finally {
@@ -407,6 +422,14 @@ async function tellTeam(c: Company, r: { from?: string }, said: string, did: str
 export async function handleReply(c: Company, r: { text: string; subject?: string; from?: string; messageId?: string; at?: number }, tenantId = currentTenantId()): Promise<Intent> {
   const at = r.at || Date.now();
   if (r.messageId && c.thread.some((m) => m.messageId === r.messageId)) return 'other';
+  // The first person answers after a second person there was found: the conversation is with them, so our answer
+  // goes to them, and a second email not yet sent is not sent.
+  const from = (r.from || '').toLowerCase();
+  if (c.second && from && from === c.second.first.email.toLowerCase() && c.contact.email.toLowerCase() !== from) {
+    const sent = c.thread.some((m) => m.second && m.status === 'sent');
+    if (!sent) { c.thread = c.thread.filter((m) => !(m.second && m.status !== 'sent')); if (!c.second.none) c.second.skipped ||= 'the first person answered'; }
+    c.contact = { ...c.second.first, phone: c.contact.phone || c.second.first.phone };
+  }
   c.thread = [...c.thread.filter((m) => !(m.kind === 'nurture' && (m.status === 'draft' || m.status === 'ready'))), { id: nid('m'), who: 'them', kind: 'in', subject: word(r.subject, 160), text: r.text.slice(0, 4000), at, status: 'in', messageId: r.messageId, by: r.from }];
   c.lastAt = at;
   saveCompany(c);
@@ -476,6 +499,16 @@ export async function handleReply(c: Company, r: { text: string; subject?: strin
 
 /** The address does not exist: they were not reached, so they were not asked. */
 export function bounced(c: Company): Company {
+  if (secondOn(c) && c.second) {
+    // The second person's address came back: the first person stays the one we asked, and a person calls.
+    const gone = c.contact.email;
+    for (const m of c.thread) if (m.kind === 'first' && m.status === 'sent' && m.to === gone) Object.assign(m, { status: 'failed', error: `The address ${gone} does not work.` });
+    c.notes = [c.notes, `${gone} does not work (the email came back).`].filter(Boolean).join('\n');
+    c.second.none = `${gone} does not work (the email came back)`;
+    c.contact = { ...c.second.first };
+    c.contactedAt = c.second.firstAt;
+    return saveCompany(c);
+  }
   for (const m of c.thread) if (m.kind === 'first' && m.status === 'sent') Object.assign(m, { status: 'failed', error: `The address ${c.contact.email} does not work.` });
   const bad = c.contact.email;
   c.contact = { ...c.contact, email: '', source: '' };

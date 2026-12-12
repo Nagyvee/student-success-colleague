@@ -13,8 +13,9 @@ import { callUrl, markBooked, noteResult, timeOfCallAt } from '@/lib/outbound/bo
 import { checkCalendars } from '@/lib/outbound/calendar';
 import { addIdeals, isRejectReason, learnIdeals } from '@/lib/outbound/research';
 import { findNow, researchBlocked } from '@/lib/outbound/run';
-import { CALL_OUTCOMES, CALL_RESULTS, PIPELINE, REJECT_REASONS, STAGE_LABEL, ownerOf, type Company, type Stage } from '@/lib/outbound/types';
-import { callBrief, dueCalls, noteCall } from '@/lib/outbound/calls';
+import { CALL_OUTCOMES, CALL_RESULTS, PIPELINE, REJECT_REASONS, STAGE_LABEL, ownerOf, secondOn, type Company, type Stage } from '@/lib/outbound/types';
+import { callBrief, dueCalls, noteCall, secondEmails } from '@/lib/outbound/calls';
+import { draftSecond, skipSecond } from '@/lib/outbound/second';
 import { WATCH_USD, watched } from '@/lib/outbound/watch';
 import { askReady, blankCompany, blockedReason, calendarList, companies, domainOf, getCompany, httpLink, ideals, log, missingForResearch, missingForSending, publicSettings, room, runState, sastDay, saveCompany, saveIdeals, saveSettings, setStage, settings, spend, usdEach } from '@/lib/outbound/store';
 
@@ -35,6 +36,8 @@ const row = (c: Company) => ({
   contact: c.contact, stage: c.stage, from: c.from, foundAt: c.foundAt, listedOn: c.listedOn, consent: c.consent, rejectReason: c.rejectReason || '', lostReason: c.lostReason || '', decidedBy: c.decidedBy || '', contactedAt: c.contactedAt || 0, lastAt: c.lastAt || 0, callAt: c.callAt || '', value: c.value || '', owner: c.owner || '', summary: c.summary, said: c.said,
   drafts: c.thread.filter((m) => m.status === 'draft').length, ready: c.thread.filter((m) => m.status === 'ready').length, failed: c.thread.find((m) => m.status === 'failed')?.error || '', answered: c.thread.some((m) => m.who === 'them'),
   bbbee: c.bbbee || null, call: c.call || null,
+  // No answer from the first person: who that was, and whether one other person there is (or was) asked.
+  second: c.second ? { first: c.second.first.name || c.second.first.email, firstEmail: c.second.first.email, firstAt: c.second.firstAt, on: secondOn(c), none: c.second.none || '', skipped: c.second.skipped || '' } : null,
   booked: c.booked ? { when: c.booked.when, by: c.booked.by, who: c.booked.who, cancelled: Boolean(c.booked.cancelledAt) } : null, result: c.result || null,
 });
 export type CompanyRow = ReturnType<typeof row>;
@@ -62,7 +65,7 @@ function overview(manager: boolean) {
     rejectReasons: REJECT_REASONS,
     // No answer to our email: who to call, with what to say.
     calls: dueCalls().slice(0, 60).map((c) => ({ ...row(c), brief: callBrief(c) })),
-    callAfterDays: s.callAfterDays,
+    callAfterDays: s.callAfterDays, secondAfterDays: s.secondAfterDays,
     // Calls booked: the calendars Thuso reads, and when it last did.
     booked: { calendars: calendarList(s.calendars).length, calendly: Boolean(s.calendlyToken), checkedAt: run.calendar?.checkedAt || 0, problem: run.calendar?.problem || '', events: run.calendar?.events || 0, scope: run.calendar?.scope || '' },
     // The day's first emails, asked about in Discord with lists to tick.
@@ -277,10 +280,11 @@ export async function POST(req: Request) {
       case 'rewrite': {
         const c = pick();
         if (!c) return bad('No such company.', 404);
-        const why = c.stage !== 'approved' ? 'the first email has gone' : mayNotWrite(c, 'first');
+        const two = secondOn(c);
+        const why = !two && c.stage !== 'approved' ? 'the first email has gone' : mayNotWrite(c, 'first');
         if (why) return bad(`It cannot be written: ${why}.`);
         c.thread = c.thread.filter((m) => !(m.kind === 'first' && (m.status === 'draft' || m.status === 'ready')));
-        await draftFirst(c, true);
+        if (two) await draftSecond(c, true); else await draftFirst(c, true);
         return NextResponse.json({ ok: true, detail: 'Written again.' });
       }
       case 'sendOk': {
@@ -315,6 +319,12 @@ export async function POST(req: Request) {
       case 'discardDraft': {
         const c = pick();
         if (!c) return bad('No such company.', 404);
+        // The email to a second person, thrown away: nobody else there is written to, and the company is called instead.
+        const m = c.thread.find((x) => x.id === str(b.message, 60));
+        if (m && secondOn(c) && secondEmails(c).includes(m) && m.status !== 'sent') {
+          skipSecond(c, `${by} threw its email away`);
+          return NextResponse.json({ ok: true, detail: 'Thrown away. Nobody else there is written to: the company goes to the call list.' });
+        }
         c.thread = c.thread.filter((x) => !(x.id === str(b.message, 60) && (x.status === 'draft' || x.status === 'ready' || x.status === 'failed')));
         saveCompany(c);
         return NextResponse.json({ ok: true });

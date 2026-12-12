@@ -83,7 +83,7 @@ before(async () => {
 
 const READY = {
   addressOnly: false, researchOn: true, perDay: 2, showPerDay: 10, hour: 7, budgetUsd: 50, services: 'Learnerships and team training in software, data and cybersecurity', ideal: 'Growing firms that employ many juniors', sectors: 'Logistics, Retail', provinces: 'Gauteng, KwaZulu-Natal', sizeMin: 20, sizeMax: 200, avoid: 'Blocked Co, never.co.za', searchIdeas: [], signals: '', rules: '', never: '',
-  discordWebhook: 'https://discord.com/api/webhooks/9/b2b', sendingOn: true, checkFirst: true, checkReplies: true, sendPerDay: 2, smtpHost: 'smtp.example.org', smtpPort: 465, smtpUser: 'team@out.example.org', smtpPass: 'pw', fromName: 'Naledi M', fromTitle: 'Partnerships', bookingLink: 'https://cal.example.org/team', address: '1 Main Road, Durban', callsWith: 'Thabile',
+  discordWebhook: 'https://discord.com/api/webhooks/9/b2b', secondAfterDays: 3, sendingOn: true, checkFirst: true, checkReplies: true, sendPerDay: 2, smtpHost: 'smtp.example.org', smtpPort: 465, smtpUser: 'team@out.example.org', smtpPass: 'pw', fromName: 'Naledi M', fromTitle: 'Partnerships', bookingLink: 'https://cal.example.org/team', address: '1 Main Road, Durban', callsWith: 'Thabile',
   magnets: [{ id: 'mg_report', name: 'The free report', about: 'What training juniors costs and returns', link: 'https://melsoft.example/report', when: 'open', on: true }, { id: 'mg_toolkit', name: 'The toolkit', about: '', link: 'https://melsoft.example/toolkit', when: 'yes', on: true }, { id: 'mg_12h', name: 'The 12H calculator', about: 'What you could claim back', link: 'https://melsoft.example/12h', when: 'yes', on: true }],
 };
 
@@ -857,6 +857,8 @@ test('a B-BBEE certificate that expires soon is a sign: found on the site, opene
 
 test('no answer to our email: after three working days a person calls, with the number, who to ask for and what to say', () => T(async () => {
   const calls = await import('../src/lib/outbound/calls');
+  // Here nobody else at the company is asked first (that is the next test).
+  m.st.saveSettings({ secondAfterDays: 0 });
   const c = await contacted({ contact: { name: 'Sipho Khumalo', role: 'HR', email: 'hr@fastfreight.co.za', phone: '031 555 1234', source: 'https://fastfreight.co.za/contact' } });
   const s = m.st.settings();
   // NOW is a Wednesday: Thursday, Friday, then Monday is the third working day.
@@ -897,6 +899,150 @@ test('no answer to our email: after three working days a person calls, with the 
   await calls.noteCall(d, 'not_interested', 'Thabile', '', 'default', NOW + 36 * DAY);
   assert.deepEqual([d.stage, d.consent], ['lost', 'no']);
 }));
+
+const SECOND = { subject: 'A checklist for the new Durban team', text: "Hi Lerato,\n\nI saw that Fast Freight opened a depot in Durban in October.\n\nI'm with the academy: we train people in data and software. I wrote to Sipho last week, but you may be the right person for this. Our free report has a checklist for choosing which juniors to take on.\n\nShall I send it to you?" };
+
+test('no answer from the first person: one other person there, from its own pages, asked once; then a person calls', () => T(async () => {
+  const calls = await import('../src/lib/outbound/calls');
+  const second = await import('../src/lib/outbound/second');
+  const ad = await import('../src/lib/outbound/ask-discord');
+  const lerato = { name: 'Lerato Dlamini', role: 'Operations Manager', email: 'lerato@fastfreight.co.za', phone: '', source: 'https://fastfreight.co.za/team' };
+  const c = await contacted({ contact: { name: 'Sipho Khumalo', role: 'HR', email: 'hr@fastfreight.co.za', phone: '031 555 1234', source: 'https://fastfreight.co.za/contact' }, others: [lerato] });
+  const s = m.st.settings();
+  assert.equal(m.st.defaults().secondAfterDays, 3, 'on by default');
+  // Wednesday's email: by Monday, three working days of silence.
+  assert.equal(calls.secondDue(c, s, NOW + 2 * DAY), false);
+  assert.equal(calls.secondDue(c, s, NOW + 5 * DAY), true);
+  assert.equal(calls.callDue(c, s, NOW + 5 * DAY), false, 'the call waits for the second person');
+
+  // Found from the research; the company's number stays.
+  assert.match(await second.secondStep('default', NOW + 5 * DAY), /found lerato@fastfreight\.co\.za/);
+  assert.deepEqual([c.contact.email, c.contact.phone, c.second!.first.email, c.stage, c.consent], ['lerato@fastfreight.co.za', '031 555 1234', 'hr@fastfreight.co.za', 'contacted', 'asked']);
+
+  // Their own first email, saying lightly that someone else was written to first; it waits for a person.
+  ai = () => ({ content: [json(SECOND)] });
+  assert.match(await second.secondStep('default', NOW + 5 * DAY), /wrote to the second person at Fast Freight/);
+  const prompt = String(asked.at(-1)!.messages[0].content);
+  assert.match(prompt, /a different person from the one we wrote to on Wednesday 25 November \(Sipho\)/);
+  assert.match(prompt, /never "following up"/);
+  const two = c.thread.at(-1)!;
+  assert.deepEqual([c.thread.length, two.kind, two.status], [2, 'first', 'draft']);
+  assert.equal(m.out.mayNotWrite(c, 'first'), '');
+  // Asked about in Discord with the day's first emails, said for what it is.
+  assert.deepEqual(ad.waiting().map((x) => x.id), [c.id]);
+  const card = ad.askCard('default', NOW + 5 * DAY) as { embeds: { description: string }[]; components: { components: { options: { description: string }[] }[] }[] };
+  assert.match(card.embeds[0].description, /Second person: no answer from Sipho Khumalo since Wednesday 25 November, so this goes to Lerato Dlamini, Operations Manager/);
+  assert.match(card.components[0].components[0].options[0].description, /second person: to lerato@fastfreight\.co\.za/);
+
+  // OK'd: it goes first in the day's sending, as a new email (not a "Re:"), and is the last first email there.
+  two.status = 'ready';
+  assert.equal(await m.out.pumpSend('default', NOW + 5 * DAY), 1);
+  assert.deepEqual([mails.at(-1)!.to, mails.at(-1)!.subject, two.to], ['lerato@fastfreight.co.za', SECOND.subject, 'lerato@fastfreight.co.za']);
+  assert.equal(c.thread[0].status, 'sent', 'the first person\'s email stays as it went');
+  assert.match(m.out.mayNotWrite(c, 'first'), /asked once already/);
+  assert.equal(calls.secondDue(c, s, NOW + 20 * DAY), false, 'never a third person');
+  assert.equal(await second.secondStep('default', NOW + 20 * DAY), '');
+
+  // Three working days after the second email, a person calls: both emails are in the brief.
+  assert.equal(calls.callDue(c, s, NOW + 7 * DAY), false);
+  assert.equal(calls.callDue(c, s, NOW + 8 * DAY), true);
+  const b = calls.callBrief(c);
+  assert.match(b.lines.join('\n'), /Ask for: Lerato Dlamini \(Operations Manager\)\nEmailed Wednesday 25 November to hr@fastfreight\.co\.za, then Monday 30 November to lerato@fastfreight\.co\.za/);
+  assert.match(b.opener, /^Hi Lerato, .+ I emailed you on Monday 30 November/);
+
+  // An answer from either of them is the company's conversation.
+  assert.equal(m.run.companyFor({ from: 'hr@fastfreight.co.za', refs: [] })?.id, c.id);
+  assert.equal(m.run.companyFor({ from: 'lerato@fastfreight.co.za', refs: [] })?.id, c.id);
+}));
+
+test('nobody else on its pages, or their address bounces, or the team says no: the company is called, as before', () => T(async () => {
+  const calls = await import('../src/lib/outbound/calls');
+  const second = await import('../src/lib/outbound/second');
+  const ad = await import('../src/lib/outbound/ask-discord');
+  const s = m.st.settings();
+  // Its pages, read again for nothing: only the address we wrote to, and sales@ (never a second person).
+  const about = `<p>${'We move freight up and down the coast, every day of the week. '.repeat(16)}</p>`;
+  sites = { 'https://fastfreight.co.za/': `<html><body>${about}<p>Fast Freight. Write to hr@fastfreight.co.za or sales@fastfreight.co.za</p></body></html>` };
+  const c = await contacted({ contact: { name: '', role: '', email: 'hr@fastfreight.co.za', phone: '031 555 1234', source: 'x' } });
+  assert.match(await second.secondStep('default', NOW + 5 * DAY), /nobody else at Fast Freight/);
+  assert.match(c.second!.none!, /no other address/);
+  assert.equal(c.contact.email, 'hr@fastfreight.co.za');
+  assert.equal(calls.callDue(c, s, NOW + 5 * DAY), true);
+  assert.equal(asked.length, 0, 'no AI was paid for');
+
+  // An address on its pages that is not the first: found there; when it bounces, the first person stays the one asked.
+  const d = await contacted({ name: 'Bay Movers', domain: 'baymovers.co.za', website: 'https://baymovers.co.za/', contact: { name: '', role: '', email: 'info@baymovers.co.za', phone: '041 555 0000', source: 'x' } });
+  sites['https://baymovers.co.za/'] = `<html><body>${about}<p>Bay Movers. info@baymovers.co.za · Careers: careers@baymovers.co.za</p></body></html>`;
+  assert.match(await second.secondStep('default', NOW + 5 * DAY), /found careers@baymovers\.co\.za/);
+  ai = () => ({ content: [json({ ...SECOND, text: SECOND.text.replace('Hi Lerato', 'Hello Bay Movers team').replace('Sipho', 'your general inbox') })] });
+  await second.secondStep('default', NOW + 5 * DAY);
+  d.thread.at(-1)!.status = 'ready';
+  m.st.runState().lastSendAt = 0;
+  assert.equal(await m.out.pumpSend('default', NOW + 5 * DAY + H), 1);
+  assert.equal(mails.at(-1)!.to, 'careers@baymovers.co.za');
+  m.out.bounced(d);
+  assert.deepEqual([d.contact.email, d.contactedAt, d.thread[0].status, d.thread[1].status], ['info@baymovers.co.za', NOW, 'sent', 'failed']);
+  assert.match(d.second!.none!, /came back/);
+  assert.equal(calls.callDue(d, s, NOW + 5 * DAY + H), true);
+
+  // The team says no in Discord: no second email, and the company is called.
+  const e = await contacted({ name: 'Coast Cargo', domain: 'coastcargo.co.za', contact: { name: 'Ayanda', role: 'HR', email: 'ayanda@coastcargo.co.za', phone: '031 555 9999', source: 'x' }, others: [{ name: '', role: '', email: 'info@coastcargo.co.za', phone: '', source: 'x' }] });
+  await second.secondStep('default', NOW + 5 * DAY);
+  ai = () => ({ content: [json({ ...SECOND, text: SECOND.text.replace('Hi Lerato', 'Hello Coast Cargo team').replace('Sipho', 'Ayanda') })] });
+  await second.secondStep('default', NOW + 5 * DAY);
+  assert.equal(e.thread.at(-1)!.status, 'draft');
+  m.st.saveBot({ appId: '1', publicKey: 'a'.repeat(64), name: 'Thuso', channelId: 'b2b', guildId: 'g', who: [], notFound: [], inServer: true, endpoint: true, problem: '', checkedAt: 0 });
+  ad.onInteraction({ type: 3, channel_id: 'b2b', data: { custom_id: 'b2b:no', values: [e.id] }, member: { user: { id: '7', username: 'pritchard' } } }, 'default', NOW + 5 * DAY);
+  assert.deepEqual([e.contact.email, e.thread.length, e.stage], ['ayanda@coastcargo.co.za', 1, 'contacted']);
+  assert.match(e.second!.skipped!, /pritchard chose not to/);
+  assert.equal(calls.callDue(e, s, NOW + 5 * DAY), true);
+  assert.equal(await second.secondStep('default', NOW + 6 * DAY), '', 'not asked again');
+
+  // Not OK'd in time: given up after three working days, so the call is not held up.
+  const f = await contacted({ name: 'Inland Haul', domain: 'inlandhaul.co.za', contact: { name: '', role: '', email: 'hr@inlandhaul.co.za', phone: '012 555 1111', source: 'x' }, others: [{ name: '', role: '', email: 'ops@inlandhaul.co.za', phone: '', source: 'x' }] });
+  await second.secondStep('default', NOW + 5 * DAY);
+  await second.secondStep('default', NOW + 5 * DAY);
+  assert.equal(f.second && !f.second.skipped && f.contact.email, 'ops@inlandhaul.co.za');
+  await second.secondStep('default', NOW + 8 * DAY);
+  assert.match(f.second!.skipped!, /not OK'd within 3 working days/);
+  assert.equal(f.contact.email, 'hr@inlandhaul.co.za');
+
+  // The first person answers after all, before the second email went: our answer goes to them, and the second never.
+  const g = await contacted({ name: 'Port Line', domain: 'portline.co.za', contact: { name: 'Zodwa', role: 'HR', email: 'zodwa@portline.co.za', phone: '031 555 2222', source: 'x' }, others: [{ name: '', role: '', email: 'info@portline.co.za', phone: '', source: 'x' }] });
+  ai = () => ({ content: [json({ ...SECOND, text: SECOND.text.replace('Hi Lerato', 'Hello Port Line team').replace('Sipho', 'Zodwa') })] });
+  await second.secondStep('default', NOW + 5 * DAY);
+  await second.secondStep('default', NOW + 5 * DAY);
+  assert.equal(g.contact.email, 'info@portline.co.za');
+  ai = () => ({ content: [json({ intent: 'yes', said: {}, summary: 'Wants the report', magnets: [], reply: 'Hi Zodwa,\n\nThank you, here it is. How many juniors are you thinking of taking on this year?' })] });
+  assert.equal(await m.out.handleReply(g, { text: 'Sorry for the delay, yes please send it.', subject: `Re: ${FIRST.subject}`, from: 'zodwa@portline.co.za', messageId: '<z1>' }), 'yes');
+  assert.equal(g.contact.email, 'zodwa@portline.co.za');
+  assert.equal(g.thread.some((x) => x.second), false, 'the second email is gone');
+  assert.match(g.second!.skipped!, /first person answered/);
+  const ours = g.thread.at(-1)!;
+  ours.status = 'ready';
+  m.st.runState().lastSendAt = 0;
+  assert.equal(await m.out.pumpSend('default', NOW + 6 * DAY), 1);
+  assert.equal(mails.at(-1)!.to, 'zodwa@portline.co.za');
+}));
+
+test('a long day in Discord: twenty first emails fit in one message, a short line each', () => T(async () => {
+  const ad = await import('../src/lib/outbound/ask-discord');
+  for (let i = 0; i < 22; i++) {
+    const c = m.out.approve(company({ name: `Long Named Logistics Company Number ${i}`, domain: `co${i}.co.za`, contact: { name: '', role: '', email: `hr@co${i}.co.za`, phone: '', source: 'x' } }), 'N');
+    c.thread.push({ id: `d${i}`, who: 'us', kind: 'first', subject: FIRST.subject, text: FIRST.text, at: 1, status: 'draft' });
+  }
+  const card = ad.askCard('default', NOW) as { embeds: { title: string; description: string; footer: { text: string } }[]; components: { components: { options: unknown[] }[] }[] };
+  assert.equal(card.embeds[0].title, '20 first emails to OK');
+  assert.equal(card.components[0].components[0].options.length, 20);
+  assert.ok(card.embeds[0].description.length <= 4000);
+  assert.match(card.embeds[0].footer.text, /^2 more in Thuso/);
+}));
+
+test('the research keeps the other people its pages give an address for, never sales@ and never the one written to', () => {
+  const pages = new Map([['https://acme.co.za/contact', 'Thandi Nkosi, HR Manager: thandi@acme.co.za. General: info@acme.co.za. Sales: sales@acme.co.za. Careers: careers@acme.co.za. Our partner: x@other.co.za']]);
+  const others = m.re.otherPeople({ pages }, 'acme.co.za', 'careers@acme.co.za', [{ name: 'Thandi Nkosi', role: 'HR Manager', email: 'thandi@acme.co.za' }, { name: 'Made Up', role: 'CEO', email: 'ceo@acme.co.za' }]);
+  assert.deepEqual(others.map((x) => [x.name, x.email]), [['Thandi Nkosi', 'thandi@acme.co.za'], ['', 'info@acme.co.za']]);
+});
 
 test('interested on the phone: Thuso emails what was offered, and the conversation carries on', () => T(async () => {
   const calls = await import('../src/lib/outbound/calls');

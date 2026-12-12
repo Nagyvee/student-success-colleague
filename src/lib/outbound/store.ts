@@ -26,7 +26,7 @@ export const defaults = (): OutboundSettings => ({
   sendingOn: false, checkFirst: true, checkReplies: true, sendPerDay: 5,
   smtpHost: '', smtpPort: 465, smtpUser: '', smtpPass: '', imapHost: '', fromName: '', fromTitle: '', bookingLink: '', address: '', callsWith: '',
   magnets: MAGNETS(),
-  callAfterDays: 3, watchOn: true, added: [],
+  callAfterDays: 3, secondAfterDays: 3, watchOn: true, added: [],
 });
 
 const settingsDoc = tenantDoc<OutboundSettings>('outbound-settings', defaults);
@@ -97,7 +97,7 @@ export function saveSettings(p: Partial<Record<keyof OutboundSettings, unknown>>
     smtpHost: text(p.smtpHost, s.smtpHost, 120), smtpPort: num(p.smtpPort, s.smtpPort, 1, 65535), smtpUser: text(p.smtpUser, s.smtpUser, 160), smtpPass: secret(p.smtpPass, s.smtpPass), imapHost: text(p.imapHost, s.imapHost, 120),
     fromName: text(p.fromName, s.fromName, 80), fromTitle: text(p.fromTitle, s.fromTitle, 100), bookingLink: p.bookingLink !== undefined ? httpLink(p.bookingLink) : s.bookingLink, address: text(p.address, s.address, 300), callsWith: text(p.callsWith, s.callsWith, 120),
     magnets,
-    callAfterDays: num(p.callAfterDays, s.callAfterDays, 0, 20), watchOn: bool(p.watchOn, s.watchOn), added: s.added || [],
+    callAfterDays: num(p.callAfterDays, s.callAfterDays, 0, 20), secondAfterDays: num(p.secondAfterDays, s.secondAfterDays, 0, 20), watchOn: bool(p.watchOn, s.watchOn), added: s.added || [],
   };
   if (next.sizeMax < next.sizeMin) next.sizeMax = next.sizeMin;
   settingsDoc.set(next, tenantId);
