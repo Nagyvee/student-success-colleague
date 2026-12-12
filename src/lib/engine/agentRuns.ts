@@ -24,7 +24,7 @@ import { conversationText, leadEmailExtras, liveOffersText } from '@/lib/nurture
 import { offersText } from '@/lib/nurture/vouchers';
 import { noteJourney } from '@/lib/nurture/journey';
 import { describeCondition, evalRule, isoDate } from '@/lib/data/conditions';
-import { briefTeam, doTask, fallbackMessage, judge, reviseMessage, writeMessage, type DraftMessage, type MindContext } from '@/lib/ai/agentMind';
+import { briefTeam, doTask, fallbackMessage, greetInChat, judge, reviseMessage, writeMessage, type DraftMessage, type MindContext } from '@/lib/ai/agentMind';
 import { personalEmail, sendMail, sendManyChat, sendWhatsApp, unsubscribeHeaders, workflowEmail } from '@/lib/email/send';
 import { dialerReady, placeCall } from '@/lib/calls/dialer';
 import { getAcademyContext, getTenantIntegrations } from '@/lib/auth/accounts';
@@ -164,6 +164,8 @@ function mindFor(run: AgentRun, extra?: string): MindContext {
     fields: fieldsFor(run),
     history: historyFor(run),
     extra: [run.vars._extra, extra, ...salesContext(run, dept?.kind)].filter(Boolean).join('\n\n') || undefined,
+    // Answering a WhatsApp they sent: a chat, greeted only at its start, on a new day or after a long quiet.
+    ...(run.vars._wa_id ? { chat: { greet: greetInChat(Number(run.vars._wa_prev_at) || null, Number(run.vars._wa_at) || Date.now()) } } : {}),
   };
 }
 
@@ -559,14 +561,14 @@ async function doMessage(run: AgentRun, given: AgentStep) {
   const dept = mind.department?.kind;
 
   if (step.review !== false) {
-    const verdict = auditAgentMessage({ body: draft.body, subject: draft.subject, firstName: first, channel, department: dept, fields: f });
+    const verdict = auditAgentMessage({ body: draft.body, subject: draft.subject, firstName: first, channel, department: dept, fields: f, chat: Boolean(run.vars._wa_id) });
     if (!verdict.pass) {
       addLog(run, step, 'info', `Reviewer sent the draft back: ${verdict.notes.join(' ')}`);
       log('coo', 'audit', `${tag(run)} Reviewer caught a problem in the message to ${run.record.name}: ${verdict.notes[0]}`);
       const revised = draft.viaAi ? await reviseMessage(mind, step, draft, verdict.notes) : null;
-      const again = revised ? auditAgentMessage({ body: revised.body, subject: revised.subject, firstName: first, channel, department: dept, fields: f }) : null;
+      const again = revised ? auditAgentMessage({ body: revised.body, subject: revised.subject, firstName: first, channel, department: dept, fields: f, chat: Boolean(run.vars._wa_id) }) : null;
       const fixed: DraftMessage = revised && again?.pass ? revised : fallbackMessage(mind, step);
-      const final = auditAgentMessage({ body: fixed.body, subject: fixed.subject, firstName: first, channel, department: dept, fields: f });
+      const final = auditAgentMessage({ body: fixed.body, subject: fixed.subject, firstName: first, channel, department: dept, fields: f, chat: Boolean(run.vars._wa_id) });
       if (!final.pass) {
         // Never send something that still breaks the rules: a person decides.
         run.vars._hold = final.notes.join(' ');

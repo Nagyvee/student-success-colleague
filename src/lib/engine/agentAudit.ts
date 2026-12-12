@@ -20,14 +20,17 @@ export function auditAgentMessage(input: {
   fields: Record<string, string>;
   /** Saved messages (written and approved once) may explain more than a one-off reply. */
   maxWords?: number;
+  /** An answer in a WhatsApp chat they are in: as short as the moment needs, their name not repeated, not every line a call to act. */
+  chat?: boolean;
 }): AuditVerdict {
   const notes: string[] = [];
   const { body, subject, firstName } = input;
   const text = `${subject}\n${body}`;
   const words = body.split(/\s+/).filter(Boolean).length;
   const wa = input.channel === 'whatsapp';
+  const chat = wa && Boolean(input.chat);
 
-  if (firstName && !new RegExp(`\\b${firstName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(body)) {
+  if (!chat && firstName && !new RegExp(`\\b${firstName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(body)) {
     notes.push(`It never uses ${firstName}'s name; it reads like a mass mailing.`);
   }
   if (/\{\{[^}]*\}\}|\[(name|first name|amount|date|link)\]/i.test(text)) notes.push('It has a placeholder that was never filled in.');
@@ -37,7 +40,7 @@ export function auditAgentMessage(input: {
   if (wa && words > 110) notes.push(`At ${words} words it is too long for WhatsApp; keep it under 100.`);
   const cap = input.maxWords ?? 230;
   if (!wa && words > cap) notes.push(`At ${words} words it is too long; keep emails under ${cap - 30} words.`);
-  if (words < 25) notes.push('It is too short to feel personal or useful.');
+  if (chat ? words < 2 : words < 25) notes.push('It is too short to feel personal or useful.');
 
   if (input.department === 'finance') {
     const amount = parseMoney(input.fields.amount_due);
@@ -49,7 +52,7 @@ export function auditAgentMessage(input: {
     }
     if (!/arrang|plan|reply|contact|call|help/i.test(body)) notes.push('It does not offer a way to talk to us or arrange payment.');
   }
-  if (input.department === 'admissions' && !/apply|application|call|reply|question|chat/i.test(body)) {
+  if (input.department === 'admissions' && !chat && !/apply|application|call|reply|question|chat/i.test(body)) {
     notes.push('It gives the lead no clear next step (apply, reply or book a call).');
   }
   return { pass: notes.length === 0, notes };

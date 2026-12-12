@@ -21,6 +21,32 @@ export interface MindContext {
   /** Other context: a data-source summary for scheduled jobs, the reply being answered. */
   extra?: string;
 }
+  /** Answering in a WhatsApp chat they are in: whether a greeting fits (see greetInChat). */
+  chat?: { greet: boolean };
+}
+
+/* WhatsApp is a chat, not a letter. People greet once: when the chat starts,
+ * on a new day, or after hours of quiet; in the middle of a chat they just
+ * carry on. An email may open with "Hi" every time. */
+
+export const CHAT_QUIET_HOURS = 6;
+const saDay = (t: number) => new Date(t).toLocaleDateString('en-CA', { timeZone: 'Africa/Johannesburg' });
+
+/** Whether an answer at `at` opens with a greeting, given the chat's last message before theirs (null: none). Pure. */
+export function greetInChat(prevAt: number | null, at: number): boolean {
+  if (!prevAt || prevAt > at) return true;
+  return at - prevAt > CHAT_QUIET_HOURS * 3_600_000 || saDay(prevAt) !== saDay(at);
+}
+
+const LITTLE = new Set('a an and are as at be but by can do for from have here i if in is it just me my of on or our so that the their them then there this to us we will with you your'.split(' '));
+const words = (s: string) => s.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter((w) => w.length > 1 && !LITTLE.has(w));
+
+/** The closing line, unless it only says again what the message already says (then ''). Pure. */
+export function askUnlessRepeated(body: string, ask: string): string {
+  const a = words(ask);
+  if (!a.length) return '';
+  const said = new Set(words(body));
+  return a.filter((w) => said.has(w)).length / a.length >= 0.5 ? '' : ask.trim();
 
 const JSON_ONLY = 'Reply with one JSON object only. No markdown, no code fences. Inside strings never use double quotes; use single quotes if you must quote. Use \\n\\n between paragraphs.';
 
@@ -78,28 +104,42 @@ export async function writeMessage(ctx: MindContext, step: AgentStep): Promise<D
   const channel: MessageChannel = step.channel || 'email';
   const wa = channel === 'whatsapp';
   const kind = ctx.department?.kind || 'custom';
+  const chat = wa ? ctx.chat : undefined;
   const res = await generateJSON<DraftMessage>({
+  const opening = !chat
+    ? `Start with "Hi ${first(f)}," on its own line. Use their first name.`
+    : chat.greet
+      ? `You have not spoken to them yet today, so open with a short greeting: "Hi ${first(f)},".`
+      : 'You are in the middle of this chat with them: do not greet them and do not use their name, just carry on the way people text each other.';
+  const chatRules = chat
+    ? `\nThis is a WhatsApp chat, and these rules come before the length and the closing question your task asks for: answer what they just wrote, in as few words as it needs. A quick "ok" or "thanks" gets one short friendly line (for example: "Great, speak to you at 13h00."). A question gets a straight answer in a few short sentences, at most 90 words. Never say again what you already told them in this chat, and do not ask for a next step you already asked for.`
+    : '';
     system: `${who(ctx)}\n${DOMAIN_RULES[kind] || DOMAIN_RULES.custom}\n${JSON_ONLY}`,
     prompt: `Write a message to ${f.name || 'this person'}.
 Your task: ${step.instructions || step.title}
-${step.subject ? `Subject idea: ${step.subject}\n` : ''}Channel: ${wa ? 'WhatsApp (40 to 90 words, no subject needed, friendly, no emoji)' : channel === 'email_whatsapp' ? 'email (90 to 170 words); a short WhatsApp version is made from it' : 'email (90 to 170 words)'}.
-Start with "Hi ${first(f)}," on its own line. Use their first name. Do not sign off: your name and signature are added under the message.
+${step.subject ? `Subject idea: ${step.subject}\n` : ''}Channel: ${chat ? 'WhatsApp, in a chat they are having with you (plain text, no subject, no emoji)' : wa ? 'WhatsApp (40 to 90 words, no subject needed, friendly, no emoji)' : channel === 'email_whatsapp' ? 'email (90 to 170 words); a short WhatsApp version is made from it' : 'email (90 to 170 words)'}.
+${opening} Do not sign off: your name and signature are added under the message.${chatRules}
 
 What we know about them:
 ${recordView(f) || '- (only their name)'}
 ${ctx.history.length ? `\nWhat has happened so far (newest last):\n${ctx.history.slice(-8).map((h) => `- ${h}`).join('\n')}\nDo not repeat an earlier message; move the conversation forward.` : ''}
 ${ctx.extra ? `\n${ctx.extra}` : ''}
 
-JSON: {"subject": "short, human subject line", "body": "the message, paragraphs separated by \\n\\n, with no sign-off", "ask": "the next step, one sentence written to them in the second person (e.g. Reply with a time that suits you for a 10-minute call.)"}`,
+JSON: {"subject": "short, human subject line", "body": "the message, paragraphs separated by \\n\\n, with no sign-off", "ask": ${chat
+  ? '"a next step only if the body does not already say it, one short sentence to them; an empty string when the body says it or nothing more is needed"'
+  : '"the next step, one sentence written to them in the second person (e.g. Reply with a time that suits you for a 10-minute call.)"'}}`,
     maxTokens: 6000,
     timeoutMs: 30000,
     validate: (x) => {
       const o = obj(x); if (!o || !isStr(o.body)) return null;
       return {
+      const body = noEmoji(o.body.replace(/\r\n/g, '\n'));
+      // The next step is written to them; an instruction meant for a colleague ("Ask Thandi…") is replaced.
+      const toThem = isStr(o.ask) && !new RegExp(`^(ask|tell|remind|invite|offer|check with|call|email)\\s+${first(f).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(o.ask.trim()) && !/\b(him|her|his|he|she)\b/i.test(o.ask);
         subject: isStr(o.subject) ? noEmoji(o.subject).slice(0, 140) : fallback.subject,
-        body: noEmoji(o.body.replace(/\r\n/g, '\n')),
-        // The next step is written to them; an instruction meant for a colleague ("Ask Thandi…") is replaced.
-        ask: isStr(o.ask) && !new RegExp(`^(ask|tell|remind|invite|offer|check with|call|email)\\s+${first(f).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(o.ask.trim()) && !/\b(him|her|his|he|she)\b/i.test(o.ask) ? noEmoji(o.ask) : fallback.ask,
+        body,
+        // In a chat the message carries its own next step: a closing line is added only when it says something new.
+        ask: chat ? (toThem ? askUnlessRepeated(body, noEmoji(String(o.ask))) : '') : toThem ? noEmoji(String(o.ask)) : fallback.ask,
         viaAi: true,
       };
     },

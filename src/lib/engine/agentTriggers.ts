@@ -9,7 +9,7 @@ import { matchesAll } from '@/lib/data/conditions';
 import { currentTenantId } from '@/lib/auth/tenantContext';
 import { getTenantIntegrations } from '@/lib/auth/accounts';
 import { listCustomAgents, listOffices } from './offices';
-import { noteJourney } from '@/lib/nurture/journey';
+import { loggedFor, noteJourney } from '@/lib/nurture/journey';
 
 /* What starts an agent.
  *
@@ -236,6 +236,11 @@ export async function dispatchWhatsAppReply(rec: DataRecord, text: string, meta:
   appendConversation(rec.sourceId, rec.key, 'them', text);
   noteJourney(rec.sourceId, rec.key, { dir: 'in', ch: 'whatsapp', title: 'WhatsApp', text, ts: meta.at || undefined });
   noteReply(rec.email, text, (field, value) => { setRecordField(rec.sourceId, rec.key, field, value); }, rec.key);
+  // The chat's last message before this one (theirs, or one of ours that went): the answer greets only at the
+  // start of a chat, on a new day or after a long quiet (greetInChat).
+  const prevAt = loggedFor(rec.sourceId, rec.key)
+    .filter((e) => e.ch === 'whatsapp' && e.ts < (meta.at || Date.now()) && (e.dir === 'in' || (e.dir === 'out' && e.status === 'sent' && !e.detail)))
+    .reduce((t, e) => Math.max(t, e.ts), 0);
   const { noteEngagement } = await import('@/lib/nurture/track');
   await noteEngagement({ t: currentTenantId(), s: rec.sourceId, k: rec.key, m: `reply_${meta.at.toString(36)}`, x: 'reply' }, 'reply').catch(() => null);
   // Unsubscribed (nothing is sent by an agent): a person answers what they asked.
@@ -251,7 +256,7 @@ export async function dispatchWhatsAppReply(rec: DataRecord, text: string, meta:
       vars: {
         last_reply: text.slice(0, 1500),
         _extra: `They just wrote on WhatsApp (answer this): "${text.slice(0, 1500)}"\nYou are answering in the same WhatsApp chat: short, plain text, no subject, no links you were not given.`,
-        _wa_id: meta.contactId, _wa_at: String(meta.at),
+        _wa_id: meta.contactId, _wa_at: String(meta.at), _wa_prev_at: prevAt ? String(prevAt) : '',
       },
     });
     if (r.run) started++;
