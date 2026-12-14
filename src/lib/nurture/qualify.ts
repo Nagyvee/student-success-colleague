@@ -1,6 +1,6 @@
 import type { DataRecord } from '@/lib/types';
 import { getRecord, setRecordField } from '@/lib/data/records';
-import { getAcademyContext, getTenantIntegrations } from '@/lib/auth/accounts';
+import { getTenantIntegrations } from '@/lib/auth/accounts';
 import { currentTenantId } from '@/lib/auth/tenantContext';
 import { liveAllowed, sendingPaused } from '@/lib/email/pause';
 import { log as storeLog } from '@/lib/engine/store';
@@ -19,7 +19,8 @@ import { noteJourney } from './journey';
  * reply) or their actions add up to 8 points, Thuso:
  *   1. marks them qualified on their record (and stops the marketing emails
  *      once they have said yes: a person takes it from here),
- *   2. posts a "call now" card in the team's Discord channel,
+ *   2. posts a short "call now" card in the team's Discord channel (who, why,
+ *      their points and words; its title opens them in the dialer),
  *   3. adds them to the dialer as a new lead, with a brief in the notes
  *      (where they came from, what they want, how they would pay, what they
  *      did), so whoever calls knows the story before they dial.
@@ -81,6 +82,55 @@ export function leadBrief(rec: Pick<DataRecord, 'name' | 'email' | 'phone' | 'fi
   ];
   return lines.filter(Boolean).join('\n');
 }
+
+/* The card in the team's Discord channel: short, so nothing important scrolls away. Who, why, the points and
+ * (when they said yes) their own words; the title opens them in the dialer, where the full brief is in the notes. */
+
+/** What a lead did, in a few words each, for the card ("took the quiz", "opened 2 emails"). */
+export function didInShort(f: Record<string, string>, programme = ''): string[] {
+  const out: string[] = [];
+  const best = clean(f.fit_programme, 40);
+  if (f.fit_done === 'yes' || f.fit_track) out.push(`took the quiz${best && best.toLowerCase() !== programme.toLowerCase() ? ` (best fit ${best})` : ''}`);
+  if (/video/i.test(f.nurture_seen || '')) out.push('watched their video');
+  const opens = Number(f.nurture_opens || 0);
+  if (opens) out.push(`opened ${opens} email${opens === 1 ? '' : 's'}`);
+  if (f.voucher_code) out.push('holds a voucher');
+  return out;
+}
+
+export interface CardView {
+  name: string;
+  /** "asked us to call them"; "is hot" for 8 points. */
+  said: string;
+  hot: boolean;
+  programme?: string;
+  points: string;
+  did: string[];
+  bestTime?: string;
+  /** Their own words (what they typed, or their last reply). */
+  quote?: string;
+  /** Who has them in the dialer ('' when nobody yet). */
+  assignee?: string;
+  inDialer: boolean;
+  /** Not in the dialer: why, and the number to call from Discord. */
+  outside?: { why: string; phone: string };
+  /** The lead in the dialer. */
+  url?: string;
+}
+
+/** The card itself: a title (linked to the dialer), one or two short lines, and where the rest is. */
+export function leadCard(v: CardView): { title: string; url?: string; description: string; footer: string } {
+  const facts = [v.programme, `${v.points || '0'} points${v.did.length ? `: ${v.did.join(', ')}` : ''}`, !v.hot && v.bestTime ? `best time: ${v.bestTime}` : ''];
+  const lines = [facts.filter(Boolean).join(' · ')];
+  if (!v.hot && v.quote) lines.push(`“${clean(v.quote, 160)}${v.quote.length > 160 ? '…' : ''}”`);
+  if (v.outside) lines.push(`Not in the dialer (${clean(v.outside.why, 80)}): call ${v.outside.phone || 'them'} from here.`);
+  const first = (v.assignee || '').split(/\s+/)[0];
+  const footer = !v.inDialer ? 'Thuso' : `${first ? `In ${first}’s leads` : 'In the dialer, not given to anyone yet'} · the full brief is in their notes`;
+  return { title: `${v.name} ${v.said}`.slice(0, 250), ...(v.url ? { url: v.url } : {}), description: lines.join('\n').slice(0, 900), footer };
+}
+
+/** A dialer lead's own page, or '' when its id is not known. */
+export const dialerLeadUrl = (dialerUrl: string, id?: string) => (dialerUrl && id && /^[\w-]{6,64}$/.test(id) ? `${dialerUrl.replace(/\/$/, '')}/leads/${id}` : '');
 
 export interface Handoff {
   discordWebhook?: string;
@@ -287,7 +337,7 @@ export function discordWebhook(tenantId = currentTenantId()): string {
 export const isDiscordHook = (u: string) => /^https:\/\/(?:canary\.|ptb\.)?(?:discord|discordapp)\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(u);
 
 /** Posts a card in the team's Discord channel. Only the team sees it. */
-export async function postDiscord(webhook: string, card: { title: string; text: string; urgent: boolean; test?: boolean; assignee?: Assignee }): Promise<{ ok: boolean; error?: string }> {
+export async function postDiscord(webhook: string, card: { title: string; text: string; urgent: boolean; test?: boolean; assignee?: Assignee; url?: string; footer?: string }): Promise<{ ok: boolean; error?: string }> {
   if (!isDiscordHook(webhook)) return { ok: false, error: 'That is not a Discord webhook address (Server settings → Integrations → Webhooks → Copy webhook URL).' };
   // Whoever the dialer gave the lead to is tagged (a Discord user ID pings them; a username is only shown).
   const ping = discordUserId(card.assignee?.discord);
@@ -301,7 +351,10 @@ export async function postDiscord(webhook: string, card: { title: string; text: 
         username: 'Thuso',
         content: card.test ? '🧪 Test from Thuso: nothing to do.' : `${card.urgent ? '🔥 **Hot qualified lead: call immediately**' : '🔥 **Hot lead: call today**'}${forWho}`,
         allowed_mentions: ping ? { parse: [], users: [ping] } : { parse: [] },
-        embeds: [{ title: card.title.slice(0, 250), description: card.text.slice(0, 3900), color: card.urgent ? 0xff7300 : 0x720075, timestamp: new Date().toISOString() }],
+        embeds: [{
+          title: card.title.slice(0, 250), ...(card.url ? { url: card.url } : {}), description: card.text.slice(0, 3900),
+          ...(card.footer ? { footer: { text: card.footer.slice(0, 200) } } : {}), color: card.urgent ? 0xff7300 : 0x720075, timestamp: new Date().toISOString(),
+        }],
       }),
       signal: AbortSignal.timeout(10000),
     });
@@ -351,6 +404,22 @@ async function pushToDialer(s: ReturnType<typeof handoffSettings>, rec: Pick<Dat
   }
 }
 
+/** The card's facts for a lead Thuso has just qualified. */
+export function cardViewFor(rec: Pick<DataRecord, 'name' | 'phone' | 'fields'>, q: QualifyInput, o: { inDialer: boolean; dialer: string; assignee?: string; url?: string }): CardView {
+  const f = rec.fields;
+  const programme = leadProgramme(f) || clean(f.programme || f.interest, 60);
+  const hot = q.reason === 'hot';
+  return {
+    name: rec.name, said: hot ? 'is hot' : QUALIFY_REASON[q.reason].said, hot,
+    programme, points: f.engagement_score || '0', did: didInShort(f, programme),
+    bestTime: clean(q.bestTime, 60) || undefined,
+    quote: clean(q.note || f.last_reply, 400) || undefined,
+    assignee: o.assignee || '', inDialer: o.inDialer,
+    ...(o.inDialer ? {} : { outside: { why: o.dialer, phone: clean(q.phone || rec.phone, 30) } }),
+    ...(o.url ? { url: o.url } : {}),
+  };
+}
+
 export interface QualifyResult { qualified: boolean; alreadyQualified: boolean; discord: string; dialer: string; brief: string; /** The sales team closed them: nothing was handed over. */ closed?: boolean }
 
 /** A lead said yes (or earned it): mark them, tell the team, put them in the dialer. Safe to call twice:
@@ -385,7 +454,6 @@ export async function qualifyLead(sourceId: string, key: string, q: QualifyInput
 
   const preview = f.preview === 'yes';
   const s = handoffSettings(tenantId);
-  const academy = getAcademyContext().academyName;
 
   // 1. The dialer first (it rings real people: only with Live Outreach on, never for a preview),
   //    so the Discord card can tell the team whether the lead is already there.
@@ -408,17 +476,13 @@ export async function qualifyLead(sourceId: string, key: string, q: QualifyInput
   }
   if (!/^(moved|already|added|failed)/.test(dialer)) setRecordField(sourceId, key, 'dialer_status', dialer);
   const inDialer = /^(moved|already|added)/.test(dialer);
-  const first = assignee?.name.split(/\s+/)[0] || '';
-  const dialerLine = inDialer
-    ? assignee
-      ? `In the dialer: ${dialer.replace(/ in the dialer/, '')}, assigned to ${assignee.name}. ${first}, ${QUALIFY_REASON[q.reason].now ? 'call now' : 'call today'}: they are in your leads.`
-      : `In the dialer: ${dialer.replace(/ in the dialer/, '')}, not assigned to anyone yet. ${QUALIFY_REASON[q.reason].now ? 'Call now, or the dialer calls them.' : 'Call today, or the dialer calls them.'}`
-    : `Not in the dialer (${dialer}): call from here.`;
 
-  // 2. Discord (the team only).
+  // 2. Discord (the team only): a short card; everything else is in the brief, in the dialer's notes.
   let discord = 'not connected';
   if (s.discordWebhook) {
-    const r = await postDiscord(s.discordWebhook, { title: `${preview ? '[TEST] ' : ''}${rec.name}: ${QUALIFY_REASON[q.reason].said}`, text: `${brief}\n\n${dialerLine}\nPhone: ${clean(q.phone || rec.phone, 30) || 'none'}${rec.email ? `\nEmail: ${rec.email}` : ''}\n${academy} · Thuso`, urgent: QUALIFY_REASON[q.reason].now, test: false, assignee });
+    const now2 = getRecord(sourceId, key) || rec;
+    const card = leadCard(cardViewFor(now2, q, { inDialer, dialer, assignee: assignee?.name, url: dialerLeadUrl(s.dialerUrl, now2.fields.dialer_lead_id) }));
+    const r = await postDiscord(s.discordWebhook, { title: `${preview ? '[TEST] ' : ''}${card.title}`, text: card.description, url: card.url, footer: card.footer, urgent: QUALIFY_REASON[q.reason].now, test: false, assignee });
     discord = r.ok ? 'sent' : `failed: ${r.error}`;
   }
 
@@ -448,7 +512,7 @@ async function closedByTeam(rec: DataRecord, q: QualifyInput): Promise<QualifyRe
 
 /** "Send a test" from Settings: a card in Discord, nothing else. */
 export async function testDiscord(webhook: string): Promise<{ ok: boolean; detail?: string; error?: string }> {
-  const r = await postDiscord(webhook, { title: 'Thuso is connected', text: 'Qualified leads will appear here: who they are, where they came from, what they want, how they would pay, and what they did before they said yes.', urgent: false, test: true });
+  const r = await postDiscord(webhook, { title: 'Thuso is connected', text: 'Qualified leads will appear here, short: who, why, their points and their own words. The full brief goes in their notes in the dialer.', urgent: false, test: true });
   return r.ok ? { ok: true, detail: 'A test card was posted in your Discord channel.' } : { ok: false, error: r.error };
 }
 

@@ -60,7 +60,7 @@ test('it posts once each weekday at 17:00, never at the weekend, and Monday cove
   assert.equal(await m.rep.maybeSendNurtureReport('default', at('2026-11-22T15:05:00Z')), false, 'not on Sunday');
   assert.equal(await m.rep.maybeSendNurtureReport('default', at('2026-11-23T15:02:00Z')), true, 'Monday');
   assert.equal(posts.length, 3);
-  assert.match(posts[2].embeds[0].title, /Admissions report · Mon,? 23 Nov/);
+  assert.match(posts[2].embeds[0].title, /^📊 Admissions · Mon,? 23 Nov/);
   assert.match(String((posts[2].embeds[0] as unknown as { description: string }).description), /Fri,? 20 Nov.*17:00.*Mon,? 23 Nov.*17:02/, 'Monday covers Friday 17:00 to Monday');
 }));
 
@@ -72,12 +72,13 @@ test('the report counts only real new leads, qualified leads and replies; old sh
   m.rec.upsertRecord(m.src.LEADS_SOURCE_ID, { key: 'c@example.com', name: 'Old Sheet Row', email: 'c@example.com', phone: '+27820000003', fields: { platform: 'fb', imported_quietly: 'yes' } });
   const r = m.rep.buildNurtureReport(now - 3_600_000, now + 3_600_000, null);
   const f = (name: RegExp) => r.fields.find((x) => name.test(x.name))?.value || '';
-  assert.match(f(/New leads/), /\*\*2\*\*/);
-  assert.match(f(/New leads/), /Instagram ads: 1/);
-  assert.match(f(/New leads/), /Facebook ads: 1/, 'the quietly imported sheet row is not new');
-  assert.match(f(/Qualified/), /Thandi Mokoena\*\* asked us to call them · moved to New/);
-  assert.match(f(/replied/), /Thandi Mokoena/);
+  assert.match(f(/New leads/), /^\*\*2\*\*\n/);
+  assert.match(f(/New leads/), /Instagram ads 1/);
+  assert.match(f(/New leads/), /Facebook ads 1/, 'the quietly imported sheet row is not new');
+  assert.equal(f(/Qualified/), '**1**\n1 said yes', 'numbers only');
+  assert.equal(f(/Replied/), '**1**');
   assert.match(f(/Right now/), /\*\*1\*\* being nurtured · \*\*1\*\* warming up/, 'only leads Thuso is working');
+  assert.doesNotMatch(JSON.stringify(r), /Thandi|Mokoena|Sizwe/, 'no names: they are in the dialer');
 }));
 
 test('the report waits for the switch: nothing is posted until "Post the daily report" is on', () => T(async () => {
@@ -87,7 +88,7 @@ test('the report waits for the switch: nothing is posted until "Post the daily r
   assert.equal(await m.rep.maybeSendNurtureReport('default', at('2026-11-24T15:05:00Z')), false);
   assert.equal(posts.length, 0);
   const p = m.rep.previewNurtureReport('default');
-  assert.match(p.report.title, /Admissions report/, 'the preview is there to read in the app');
+  assert.match(p.report.title, /Admissions · /, 'the preview is there to read in the app');
   assert.equal(posts.length, 0, 'a preview posts nothing');
 }));
 
@@ -115,7 +116,7 @@ test('someone who enquired earlier is not a new lead when the team gives them to
   assert.deepEqual(older.map((r) => r.key), ['moved', 'old-row', 'back']);
 });
 
-test('the report says new and older leads apart, what it does not know, and never cuts a line in half', () => T(async () => {
+test('the report says new and older leads apart in one box, in numbers, with no names', () => T(async () => {
   const now = Date.now();
   const L = m.src.LEADS_SOURCE_ID;
   m.rec.removeRecords((r) => r.sourceId === L);
@@ -127,21 +128,26 @@ test('the report says new and older leads apart, what it does not know, and neve
   for (let i = 0; i < 25; i++) add(`q${i}@example.com`, { name: `Nomathemba Constance Dlamini-Mthembu ${i}`, imported_quietly: 'yes', qualified: 'yes', qualified_at: new Date(now).toISOString(), qualified_reason: 'hot', dialer_status: i ? 'moved back to New in the dialer (was in Unqualified)' : 'moved back to New in the dialer (was in New Lead)', dialer_assigned_to: 'Thabile Mhlanga' });
   const r = m.rep.buildNurtureReport(now - 3_600_000, now + 3_600_000, null);
   const f = (name: RegExp) => r.fields.find((x) => name.test(x.name))?.value || '';
-  assert.match(f(/New leads/), /^\*\*2\*\*\nInstagram ads: 1\nSource not recorded: 1$/);
-  assert.match(f(/Older leads/), /^\*\*1\*\*\nMeta ads: 1$/);
+  assert.equal(f(/New leads/), '**2**\nInstagram ads 1 · not recorded 1\n+ 1 older, given to Thuso', 'the older lead is counted on its own line');
+  assert.equal(r.fields.filter((x) => /leads/i.test(x.name) && !/Right now/.test(x.name)).length, 1, 'no separate box for older leads');
   assert.match(f(/Right now/), /^\*\*1\*\* being nurtured · \*\*0\*\* warming up/);
-  assert.match(f(/Right now/), /1 old row in the dialer, not messaged/);
+  assert.match(f(/Right now/), /1 old row not messaged/);
   assert.doesNotMatch(f(/Right now/), /hot/);
-  const q = f(/Qualified/);
-  assert.ok(q.length <= 1024, `${q.length} characters`);
-  assert.match(q, /\*\*Nomathemba Constance Dlamini-Mthembu 0\*\* reached 8 points · already in New Lead: given out again · Thabile/);
-  assert.match(q, /back to New from Unqualified · Thabile/);
-  const shown = q.split('\n').filter((l) => l.startsWith('•')).length;
-  assert.match(q, new RegExp(`…and ${25 - shown} more$`));
-  assert.ok(shown >= 8, `${shown} of 25 shown`);
-  assert.match(r.description, /except Right now/);
+  assert.equal(f(/Qualified/), '**25**\n25 at 8 points', 'a number, not 25 names');
+  assert.doesNotMatch(JSON.stringify(r), /Nomathemba|Thabile/, 'no names of leads or advisors');
+  assert.doesNotMatch(r.description, /except/, 'the description is one short line');
+  assert.equal(r.fields.filter((x) => x.inline).length % 3, 0, 'the boxes fill whole rows of three');
   for (const x of r.fields) assert.ok(x.value.length <= 1024 && x.name.length <= 256, x.name);
 }));
+
+test('where new leads came from fits on one line: the three biggest, then the rest together', () => {
+  const rec = (platform: string, i: number) => ({ key: `${platform}${i}`, sourceId: 'x', name: '', email: '', phone: '', fields: (platform ? { platform } : {}) as Record<string, string>, firstSeenAt: 0, updatedAt: 0 });
+  const recs = [...[0, 1, 2].map((i) => rec('ig', i)), ...[0, 1].map((i) => rec('fb', i)), rec('', 0), rec('tiktok', 0), rec('google', 0)];
+  const line = m.rep.bySource(recs);
+  assert.match(line, /^Instagram ads 3 · Facebook ads 2 · \S.* 1 · 2 other$/);
+  assert.doesNotMatch(line, /not recorded/, 'unknown sources go last, so they fall into "other" here');
+  assert.equal(m.rep.bySource([rec('', 0)]), 'not recorded 1');
+});
 
 test('a reply is never counted as a click; a test or a sample is never counted as an email', () => T(async () => {
   const L = m.src.LEADS_SOURCE_ID;

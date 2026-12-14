@@ -6,7 +6,7 @@ import { LEADS_SOURCE_ID, rowTime } from '@/lib/data/sources';
 import type { DataRecord } from '@/lib/types';
 import { currentTenantId } from '@/lib/auth/tenantContext';
 import { meta } from './store';
-import { QUALIFY_REASON, discordWebhook, isDiscordHook, type QualifyReason } from './qualify';
+import { discordWebhook, isDiscordHook } from './qualify';
 import { UNKNOWN_CHANNEL, leadChannel } from './channel';
 import { KINDS, fixedProblems, openProblems, safeReason, type Problem } from '@/lib/engine/problems';
 import { silentWhatsApps, whatsappDay } from './whatsapp';
@@ -15,12 +15,12 @@ import { getAcademyContext, getTenantIntegrations } from '@/lib/auth/accounts';
 /* The Admissions daily report, in the team's Discord channel.
  *
  * Every weekday at 17:00 (South African time) Thuso posts what happened in
- * nurturing since its previous report: new leads (and where they came from;
- * someone who enquired earlier and was only now given to Thuso is counted on
- * their own, not as new), emails sent, opens and clicks, quizzes and videos, replies, who qualified
- * (and what the dialer did with them), who unsubscribed, and where things
- * stand now. Whatever is broken comes first, in red: who it stops, since when
- * and what to do. No report on Saturday or Sunday, so Monday's covers Friday 17:00
+ * nurturing since its previous report, in numbers, three to a row: new leads
+ * (and where they came from; someone who enquired earlier and was only now
+ * given to Thuso is counted on their own, not as new), qualified and replied;
+ * emails, WhatsApps and unsubscribes; opens, clicks, quizzes and videos; and
+ * where things stand now. No names: they are in the dialer. Whatever is
+ * broken comes first, in red: who it stops, since when and what to do. No report on Saturday or Sunday, so Monday's covers Friday 17:00
  * to Monday 17:00. If the server is down at 17:00, the report goes when it is
  * back. Counters (emails, opens, clicks...) are compared with a snapshot taken
  * at the previous report; everything else is read from the leads' own dates. */
@@ -79,21 +79,28 @@ export function cameIn(recs: DataRecord[], from: number, to: number): { fresh: D
   return { fresh, older };
 }
 
-/** "Instagram ads: 35", one line each, the most first; the ones nobody recorded come last. */
-function bySource(recs: DataRecord[]): string {
+/** "Instagram ads 35 · Facebook ads 12 · 3 other", the most first; the ones nobody recorded count as "not recorded". */
+export function bySource(recs: DataRecord[], top = 3): string {
   const n = new Map<string, number>();
   for (const r of recs) { const c = leadChannel(r.fields); n.set(c, (n.get(c) || 0) + 1); }
   const lines = [...n].sort((x, y) => Number(x[0] === UNKNOWN_CHANNEL) - Number(y[0] === UNKNOWN_CHANNEL) || y[1] - x[1]);
-  const rest = lines.slice(9).reduce((t, [, k]) => t + k, 0);
-  return [...lines.slice(0, 9).map(([c, k]) => `${c === UNKNOWN_CHANNEL ? 'Source not recorded' : c}: ${k}`), ...(rest ? [`Other sources: ${rest}`] : [])].join('\n');
+  const rest = lines.slice(top).reduce((t, [, k]) => t + k, 0);
+  return [...lines.slice(0, top).map(([c, k]) => `${c === UNKNOWN_CHANNEL ? 'not recorded' : c} ${k}`), ...(rest ? [`${rest} other`] : [])].join(' · ');
 }
 
+/** New leads, in numbers: how many, from where, and the older ones the team gave Thuso. */
 function leadFields(recs: DataRecord[], from: number, to: number): NurtureReport['fields'] {
   const { fresh, older } = cameIn(recs, from, to);
-  return [
-    { name: '🆕 New leads', value: fresh.length ? `**${fresh.length}**\n${bySource(fresh)}` : '0', inline: true },
-    ...(older.length ? [{ name: '📥 Older leads given to Thuso', value: `**${older.length}**\n${bySource(older)}`, inline: true }] : []),
-  ];
+  const value = [`**${fresh.length}**`, fresh.length ? bySource(fresh) : '', older.length ? `+ ${older.length} older, given to Thuso` : ''];
+  return [{ name: '🆕 New leads', value: value.filter(Boolean).join('\n'), inline: true }];
+}
+
+/** Qualified leads in numbers: how many said yes, how many reached 8 points. Their names are in the dialer. */
+function qualifiedField(list: DataRecord[]): NurtureReport['fields'][number] {
+  const yes = list.filter((r) => r.fields.qualified_reason && r.fields.qualified_reason !== 'hot').length;
+  const hot = list.length - yes;
+  const detail = [yes ? `${yes} said yes` : '', hot ? `${hot} at 8 points` : ''].filter(Boolean).join(' · ');
+  return { name: '🔥 Qualified', value: `**${list.length}**${detail ? `\n${detail}` : ''}`, inline: true };
 }
 
 /** As many whole lines as Discord takes in one box (1024 characters), then how many are left out. */
@@ -153,17 +160,6 @@ function problemFields(recs: DataRecord[], from: number, to: number, wa: ReturnT
   return { fields, critical };
 }
 
-/** One qualified lead on one line: why, what the dialer did with them, who has them. */
-function qualifiedLine(r: DataRecord): string {
-  const f = r.fields;
-  const why = f.qualified_reason === 'hot' ? 'reached 8 points' : QUALIFY_REASON[f.qualified_reason as QualifyReason]?.said || 'qualified';
-  const was = /^moved back to New in the dialer \(was in (.+)\)$/.exec(f.dialer_status || '')?.[1];
-  const dialer = !was ? (f.dialer_status || '').replace(/ (to|in) the dialer/, '')
-    // Moved back from the stage new leads are in: they were there already.
-    : /^new( lead)?s?$/i.test(was) ? `already in ${was}: given out again` : `back to New from ${was}`;
-  return `• **${r.name.slice(0, 60)}** ${[why, dialer, (f.dialer_assigned_to || '').split(' ')[0]].filter(Boolean).join(' · ').slice(0, 160)}`;
-}
-
 /** What happened in nurturing between `from` and `to`, as Discord embed fields. */
 export function buildNurtureReport(from: number, to: number, base: NurtureStats | null): NurtureReport {
   const recs = listRecords(LEADS_SOURCE_ID).filter((r) => r.fields.preview !== 'yes');
@@ -193,27 +189,28 @@ export function buildNurtureReport(from: number, to: number, base: NurtureStats 
   const st = getState();
   const waiting = (st.pendingOutreach || []).filter((p) => p.status === 'pending' && /^admissions\b/i.test(p.workflowName || '')).length;
 
+  // Numbers only, three to a row: who came, what went out, what they did. Names are in the dialer and in Thuso.
+  const waValue = [`**${wa.accepted}**`, wa.failed.length ? `${wa.failed.length} failed` : '', wa.unsure ? `${wa.unsure} not confirmed` : '', wa.pausedUntil ? `paused until ${when(wa.pausedUntil)}` : ''].filter(Boolean);
   const fields: NurtureReport['fields'] = [
     ...problems.fields,
+    // Who came, and who is ready.
     ...leadFields(recs, from, to),
+    qualifiedField(qualified),
+    { name: '💬 Replied', value: `**${replied.length}**`, inline: true },
+    // What went out. ManyChat only says it took a WhatsApp, not that it arrived.
     { name: '✉️ Emails sent', value: `**${sent}**${emailed ? `\nto ${plural(emailed, 'lead')}` : ''}`, inline: true },
-    // Always there while they are on: 0 is news too. ManyChat only says it took a message, not that it arrived.
-    ...(wa.on || wa.accepted || wa.unsure || wa.failed.length ? [{
-      name: '📱 WhatsApp follow-ups', inline: true,
-      value: [`**${wa.accepted}** taken by ManyChat`, wa.unsure ? `**${wa.unsure}** not confirmed` : '', wa.failed.length ? `**${wa.failed.length}** failed` : '', wa.pausedUntil ? `Paused until ${when(wa.pausedUntil)}` : ''].filter(Boolean).join('\n'),
-      ...(wa.failed.length ? { tone: 'bad' as const } : {}),
-    }] : []),
-    { name: '👀 Emails opened · links clicked', value: `**${diff('opens')}** · **${diff('clicks')}**`, inline: true },
-    { name: '🧭 Quizzes · 🎬 videos', value: `**${Math.max(quizzes, diff('quizzes'))}** · **${diff('videoViews')}**`, inline: true },
-    { name: '💬 Leads who replied', value: replied.length ? `**${replied.length}**\n${replied.slice(0, 6).map((r) => r.name.slice(0, 60)).join(', ')}${replied.length > 6 ? ` and ${replied.length - 6} more` : ''}` : '0', inline: true },
-    { name: '🚫 Unsubscribed', value: String(stopped), inline: true },
-    { name: `🔥 Qualified (${qualified.length})`, value: qualified.length ? fitLines(qualified.map(qualifiedLine)) : 'Nobody yet.' },
-    { name: '📍 Right now (all leads, not only this time)', value: `**${nurturing.length}** being nurtured · **${warm}** warming up (3 to 7 points)${waitingOld ? ` · ${plural(waitingOld, 'old row')} in the dialer, not messaged` : ''}${waiting ? ` · **${waiting}** waiting for your approval` : ''}` },
+    { name: '📱 WhatsApps', value: wa.on || waValue.length > 1 || wa.accepted ? waValue.join('\n') : 'off', inline: true, ...(wa.failed.length ? { tone: 'bad' as const } : {}) },
+    { name: '🚫 Unsubscribed', value: `**${stopped}**`, inline: true },
+    // What they did.
+    { name: '👀 Opened', value: `**${diff('opens')}**`, inline: true },
+    { name: '🔗 Clicked', value: `**${diff('clicks')}**`, inline: true },
+    { name: '🧭 Quizzes · 🎬 Videos', value: `**${Math.max(quizzes, diff('quizzes'))}** · **${diff('videoViews')}**`, inline: true },
+    { name: '📍 Right now, all leads', value: [`**${nurturing.length}** being nurtured`, `**${warm}** warming up`, waiting ? `**${waiting}** waiting for your approval` : '', waitingOld ? `${plural(waitingOld, 'old row')} not messaged` : ''].filter(Boolean).join(' · ') },
   ];
 
   return {
-    title: `${problems.critical.length ? '🚨' : '📊'} Admissions report · ${day(to)}`,
-    description: `${getAcademyContext().academyName} · from ${when(from)} to ${when(to)} (South African time). Everything here happened in that time, except Right now.`,
+    title: `${problems.critical.length ? '🚨' : '📊'} Admissions · ${day(to)}`,
+    description: `${getAcademyContext().academyName} · ${when(from)} to ${when(to)}`,
     fields,
     ...(problems.critical.length ? { critical: problems.critical } : {}),
   };

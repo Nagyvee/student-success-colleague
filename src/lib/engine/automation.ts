@@ -357,6 +357,8 @@ function tick() {
       void runScheduledAgents().catch(() => { /* next minute */ });
       // The Admissions daily report in Discord: weekdays at 17:00 (South African time).
       void import('@/lib/nurture/report').then((r) => r.maybeSendNurtureReport(tid)).catch(() => { /* next minute */ });
+      // The long lead cards posted before are shortened in place, a page at a time, until none are left.
+      void import('@/lib/nurture/discordTidy').then((d) => d.tidyPastCards(tid)).catch(() => { /* next minute */ });
       // Something critical broke, or works again: the team hears at once, when that is switched on.
       void import('@/lib/nurture/alerts').then((a) => a.alertProblems(tid)).catch(() => { /* next minute */ });
     }

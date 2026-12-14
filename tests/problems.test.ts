@@ -116,7 +116,7 @@ test('ManyChat refusing the account: no lead is tried or put off, and the report
   assert.match(c, /2 leads are waiting for one/);
   assert.match(c, /What to do: In ManyChat, check the subscription and billing/);
   assert.equal(r.fields[0].tone, 'bad', 'it comes first');
-  assert.match(box(report(NOW - DAY, NOW + H / 2), /WhatsApp follow-ups$/), /\*\*0\*\* taken by ManyChat\nPaused until .*12:00/);
+  assert.match(box(report(NOW - DAY, NOW + H / 2), /WhatsApps$/), /^\*\*0\*\*\npaused until .*12:00$/);
 }));
 
 test('a channel that is switched off is the account, not the lead; it works again and the report says from when to when', () => T(async () => {
@@ -127,7 +127,7 @@ test('a channel that is switched off is the account, not the lead; it works agai
   assert.ok(!f(a).whatsapp_retry_at, 'the lead is not put off for it');
   let r = report();
   assert.match(box(r, /CRITICAL/), /Why: Channel is disabled\.\nCould not be sent to: Thandi Mokoena\./);
-  assert.match(box(r, /WhatsApp follow-ups$/), /\*\*1\*\* failed/);
+  assert.match(box(r, /WhatsApps$/), /^\*\*0\*\*\n1 failed/);
   // The same lead again: perhaps it is them, so someone else is next.
   assert.equal(await m.wa.pumpWhatsApp('default', NOW + 70 * 60_000), 0);
   assert.ok(f(a).whatsapp_retry_at);
@@ -146,7 +146,7 @@ test('ManyChat not answering is not "sent": three in a row stops it, and they ar
   assert.equal(sendTries, 3, 'it does not use up everyone\'s only message');
   const r = report();
   assert.match(box(r, /CRITICAL/), /did not confirm the last 3: Bad gateway/);
-  assert.match(box(r, /WhatsApp follow-ups$/), /\*\*0\*\* taken by ManyChat\n\*\*3\*\* not confirmed/);
+  assert.match(box(r, /WhatsApps$/), /^\*\*0\*\*\n(.*\n)?3 not confirmed$/);
   assert.equal(await m.wa.pumpWhatsApp('default', NOW + 600_000), 0, 'paused');
 }));
 

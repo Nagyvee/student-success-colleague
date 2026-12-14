@@ -238,10 +238,15 @@ test('qualifying a lead the dialer holds releases it there, with the brief; whoe
   assert.equal(r?.dialer, 'moved to New in the dialer');
   // The dialer gave Thandi to Thabile: the card tags her (a ping only for her) and says so.
   assert.equal(m.rec.getRecord(m.src.LEADS_SOURCE_ID, 'thandi@example.com')!.fields.dialer_assigned_to, 'Thabile Mhlanga');
-  const card = discordPosts.at(-1) as { content: string; allowed_mentions: { users?: string[]; parse: string[] }; embeds: { description: string }[] };
+  const card = discordPosts.at(-1) as { content: string; allowed_mentions: { users?: string[]; parse: string[] }; embeds: { title: string; description: string; footer: { text: string } }[] };
   assert.match(card.content, /<@123456789012345678>, this one is yours/);
   assert.deepEqual(card.allowed_mentions, { parse: [], users: ['123456789012345678'] });
-  assert.match(card.embeds[0].description, /assigned to Thabile Mhlanga\. Thabile, call now/);
+  // A short card: who and why, their points, their words; the brief is in the dialer's notes.
+  assert.equal(card.embeds[0].title, 'Thandi Mokoena asked us to call them');
+  assert.equal(card.embeds[0].footer.text, 'In Thabile’s leads · the full brief is in their notes');
+  assert.ok(card.embeds[0].description.split('\n').length <= 3, card.embeds[0].description);
+  assert.match(card.embeds[0].description, /points.*best time: This afternoon/);
+  assert.doesNotMatch(card.embeds[0].description, /Source:|Paying:|Phone:|@example\.com/, 'the brief stays in the dialer');
 }));
 
 test('a Discord ID pings; a username is only shown', () => {
