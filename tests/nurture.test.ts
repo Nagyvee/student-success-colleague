@@ -147,6 +147,8 @@ test('replies from the mailbox: only what they wrote, never an auto-reply, the r
   assert.equal(w.replyText('Yes please, evenings work for me.\n\nOn Mon, 16 Nov 2026 at 10:02, Naledi <admissions@melsoft.org> wrote:\n> Hi Thandi,\n> Would evenings suit you?'), 'Yes please, evenings work for me.');
   assert.equal(w.replyText('Thanks!\n> quoted line\nSent from my iPhone'), 'Thanks!');
   assert.equal(w.replyText('Sure\n-----Original Message-----\nFrom: x'), 'Sure');
+  assert.equal(w.replyText('Kind Regards\nPromise\n\n--------------- Forwarded Message ---------------\nHello team, I saw that...'), 'Kind Regards\nPromise', 'what was forwarded below is not theirs');
+  assert.equal(w.replyText('---------- Forwarded message ---------\nFrom: Lerato\nPlease call me about the report.'), 'From: Lerato\nPlease call me about the report.', 'a forward with nothing above it is all there is');
   const headers = (h: Record<string, string>) => new Map(Object.entries(h));
   const mail = (subject: string, h: Record<string, string> = {}, from = 'thandi@example.com') => ({ subject, headers: headers(h) as never, from: { value: [{ address: from, name: '' }], html: '', text: '' } as never });
   assert.equal(w.isAutomatic(mail('Re: your video')), false);

@@ -160,7 +160,7 @@ const newMessage = (o: Pick<Message, 'kind' | 'subject' | 'text'> & Partial<Mess
 
 function voice(c: Company): string {
   const s = told();
-  return `You write emails for ${s.fromName || 'the team'}${s.fromTitle ? `, ${s.fromTitle}` : ''} at ${getAcademyContext().academyName}, a South African academy that trains companies' people. Plain, warm, specific, like a busy person writing to another. South African English. No buzzwords, no flattery, no pressure, no emoji, no links, no prices, no promises about results or money, and nothing about us that is not below. Never say how you found them beyond the public page. Never guess whether someone is a man or a woman from their name: use their name, or "them". ${s.about ? `About us: ${s.about}` : ''}\nWhat we sell: ${s.services}${s.rules ? `\nHow we speak (always followed): ${s.rules}` : ''}${s.never.trim() ? `\nNever write these words (where it says "only with", never the first without the second): ${s.never.split(/\n+/).map((x) => x.trim()).filter(Boolean).join('; ')}` : ''}${c.contact.role ? `\nYou write to: ${[c.contact.name, c.contact.role].filter(Boolean).join(', ')}` : '\nYou write to a general address: assume whoever looks after people and training.'}\nThe company: ${c.name}. ${c.what}`;
+  return `You write emails for ${s.fromName || 'the team'}${s.fromTitle ? `, ${s.fromTitle}` : ''} at ${getAcademyContext().academyName}, a South African academy that trains companies' people. Plain, warm, specific, like a busy person writing to another. South African English. No buzzwords, no flattery, no pressure, no emoji, no links, no prices, no promises about results or money, and nothing about us that is not below. Never say how you found them beyond the public page. Never guess whether someone is a man or a woman from their name: use their name, or "them". ${s.about ? `About us: ${s.about}` : ''}\nWhat we sell: ${s.services}${s.rules ? `\nHow we speak (always followed): ${s.rules}` : ''}${s.never.trim() ? `\nNever write these words (where it says "only with", never the first without the second): ${s.never.split(/\n+/).map((x) => x.trim()).filter(Boolean).join('; ')}` : ''}${c.contact.role || c.contact.name ? `\nYou write to: ${[c.contact.name, c.contact.role].filter(Boolean).join(', ')}` : '\nYou write to a general address: assume whoever looks after people and training.'}\nThe company: ${c.name}. ${c.what}`;
 }
 
 /** The one first email: something true about them, something useful for them, one question. */
@@ -406,7 +406,7 @@ const SAYS_STOP = /^\s*(no|stop|unsubscribe|remove( me| us)?|no,? thank(s| you)|
 /** A short, clear no: no AI needed, and no answer given. */
 export const clearNo = (t: string) => SAYS_STOP.test(t.split('\n').map((x) => x.trim()).filter(Boolean)[0] || '') && t.split(/\s+/).length < 25;
 
-const INTENTS = ['yes', 'no', 'question', 'call', 'later', 'wrong_person', 'other'] as const;
+const INTENTS = ['yes', 'no', 'question', 'call', 'later', 'wrong_person', 'passed_on', 'other'] as const;
 type Intent = (typeof INTENTS)[number];
 const word = (v: unknown, max = 160) => (typeof v === 'string' || typeof v === 'number' ? String(v).replace(/\s+/g, ' ').trim().slice(0, max) : '');
 
@@ -422,19 +422,40 @@ async function tellTeam(c: Company, r: { from?: string }, said: string, did: str
   await postNote(`**${md(c.name, 120)}** answered${by}: ${md(said, 300) || 'see the B2B page'}\n${did} It is on the B2B page: <${publicUrl(tenantId).replace(/\/$/, '')}/outbound>`, tenantId).catch(() => false);
 }
 
-/** They wrote back. */
-export async function handleReply(c: Company, r: { text: string; subject?: string; from?: string; messageId?: string; at?: number }, tenantId = currentTenantId()): Promise<Intent> {
+const NOT_A_PERSON = /\b(info|team|hr|human|resources|admin\w*|department|dept|support|reception|enquir\w*|inquir\w*|careers?|recruit\w*|no-?reply|office|sales|accounts?|marketing|services?|group|ltd|pty|academy|company|desk)\b/i;
+
+/** The name an email came from, when it is a person's ("Promise Cindi"; "Cindi, Promise"), not an inbox's or the company's. */
+export function personName(name: string | undefined, company = ''): string {
+  let t = String(name || '').replace(/["']/g, '').replace(/\s+/g, ' ').trim();
+  const turned = /^([^,]+),\s*([^,]+)$/.exec(t);
+  if (turned) t = `${turned[2]} ${turned[1]}`;
+  const firm = shortName(company).toLowerCase();
+  if (!/^\p{L}[\p{L}'.-]*( \p{L}[\p{L}'.-]*){0,3}$/u.test(t) || NOT_A_PERSON.test(t)) return '';
+  if (firm && (t.toLowerCase().includes(firm) || firm.includes(t.toLowerCase()))) return '';
+  return t.slice(0, 60);
+}
+
+/** They wrote back. `from` is the address it came from; `name` the name on it. */
+export async function handleReply(c: Company, r: { text: string; subject?: string; from?: string; name?: string; messageId?: string; at?: number }, tenantId = currentTenantId()): Promise<Intent> {
   const at = r.at || Date.now();
   if (r.messageId && c.thread.some((m) => m.messageId === r.messageId)) return 'other';
-  // The first person answers after a second person there was found: the conversation is with them, so our answer
-  // goes to them, and a second email not yet sent is not sent.
   const from = (r.from || '').toLowerCase();
-  if (c.second && from && from === c.second.first.email.toLowerCase() && c.contact.email.toLowerCase() !== from) {
-    const sent = c.thread.some((m) => m.second && m.status === 'sent');
-    if (!sent) { c.thread = c.thread.filter((m) => !(m.second && m.status !== 'sent')); if (!c.second.none) c.second.skipped ||= 'the first person answered'; }
-    c.contact = { ...c.second.first, phone: c.contact.phone || c.second.first.phone };
+  const wrote = /^[^\s@]+@[^\s@]+$/.test(from) ? from : '';
+  // Someone there answered: a second email not yet sent is not sent.
+  if (c.second && wrote && !c.thread.some((m) => m.second && m.status === 'sent')) {
+    c.thread = c.thread.filter((m) => !(m.second && m.status !== 'sent'));
+    if (!c.second.none) c.second.skipped ||= wrote === c.second.first.email.toLowerCase() ? 'the first person answered' : 'someone there answered';
   }
-  c.thread = [...c.thread.filter((m) => !(m.kind === 'nurture' && (m.status === 'draft' || m.status === 'ready'))), { id: nid('m'), who: 'them', kind: 'in', subject: word(r.subject, 160), text: r.text.slice(0, 4000), at, status: 'in', messageId: r.messageId, by: r.from }];
+  // The first person answers after a second person there was found: the conversation is with them.
+  const was = c.contact.email;
+  if (c.second && wrote && wrote === c.second.first.email.toLowerCase() && c.contact.email.toLowerCase() !== wrote) {
+    c.contact = { ...c.second.first, phone: c.contact.phone || c.second.first.phone };
+  } else if (wrote && wrote !== c.contact.email.toLowerCase()) {
+    // Someone else there wrote (often the person our email was passed to): our answers go to them now.
+    c.contact = { name: personName(r.name, c.name), role: '', email: wrote, phone: c.contact.phone, source: 'they wrote to us' };
+    c.notes = [c.notes, `${wrote} wrote to us on ${saidDay(at)}; we had written to ${was || 'someone else there'}. Our answers go to ${wrote} now.`].filter(Boolean).join('\n').slice(-2000);
+  }
+  c.thread = [...c.thread.filter((m) => !(m.kind === 'nurture' && (m.status === 'draft' || m.status === 'ready'))), { id: nid('m'), who: 'them', kind: 'in', subject: word(r.subject, 160), text: r.text.slice(0, 4000), at, status: 'in', messageId: r.messageId, by: wrote || r.from }];
   c.lastAt = at;
   saveCompany(c);
   if (clearNo(r.text)) {
@@ -451,7 +472,7 @@ export async function handleReply(c: Company, r: { text: string; subject?: strin
   try {
     const a = await ask({
       model: writerModel(), maxTokens: 4000, system: voice(c),
-      prompt: `They answered us. Our conversation, oldest first:\n${c.thread.filter((m) => m.status === 'sent' || m.status === 'in').slice(-8).map((m) => `${m.who === 'us' ? 'US' : 'THEM'}: ${m.text.slice(0, 1200)}`).join('\n---\n')}\n\nWhat we know: ${JSON.stringify(c.said)}\nFree things we can send (by id): ${gifts.map((x) => `${x.id} = ${x.name}${x.about ? ` (${x.about})` : ''}`).join('; ') || 'none'}. ${open ? `We offered ${open.id}.` : ''}\n\nDecide what they mean, and write our answer. Give what they asked for, answer only what we know (otherwise say ${s.callsWith || 'a colleague'} will answer on a call), and ask one natural question that tells us what they need, for how many people, or by when: never a list of questions. Offer a call only when they want one, or when we know what they need. The links are added for you: list the ids in "magnets", and "booking" when a call is offered.\nJSON only: {"intent": "yes (interested or please send it) | no | question | call (wants to talk) | later | wrong_person | other (automatic reply, unclear)", "said": {"need": "", "people": "", "budget": "", "timing": "", "decider": ""}, "summary": "one line for the sales team", "magnets": ["ids"], "reply": "our answer, under 130 words, starting with a greeting, paragraphs separated by \\n\\n, no sign-off; '' when no answer is needed"}`,
+      prompt: `They answered us. Our conversation, oldest first:\n${c.thread.filter((m) => m.status === 'sent' || m.status === 'in').slice(-8).map((m) => `${m.who === 'us' ? `US${m.to ? ` (to ${m.to})` : ''}` : `THEM${m.by && m.by.includes('@') ? ` (${m.by})` : ''}`}: ${m.text.slice(0, 1200)}`).join('\n---\n')}\n\n${wrote && wrote !== was.toLowerCase() ? `The last answer is from ${[personName(r.name, c.name), wrote].filter(Boolean).join(', ')}, not ${was || 'the person we wrote to'}: most likely the person our email was passed to. Answer them, greeting them by name if you know it.\n\n` : ''}What we know: ${JSON.stringify(c.said)}\nFree things we can send (by id): ${gifts.map((x) => `${x.id} = ${x.name}${x.about ? ` (${x.about})` : ''}`).join('; ') || 'none'}. ${open ? `We offered ${open.id}.` : ''}\n\nDecide what they mean, and write our answer. Give what they asked for, answer only what we know (otherwise say ${s.callsWith || 'a colleague'} will answer on a call), and ask one natural question that tells us what they need, for how many people, or by when: never a list of questions. Offer a call only when they want one, or when we know what they need. The links are added for you: list the ids in "magnets", and "booking" when a call is offered.\nJSON only: {"intent": "yes (interested or please send it) | no | question | call (wants to talk) | later | wrong_person | passed_on (they passed our email to someone else there, or say it went to the right people: we wait for that person) | other (automatic reply, unclear)", "said": {"need": "", "people": "", "budget": "", "timing": "", "decider": ""}, "summary": "one line for the sales team", "magnets": ["ids"], "reply": "our answer, under 130 words, starting with a greeting, paragraphs separated by \\n\\n, no sign-off; '' when no answer is needed"}`,
     });
     j = jsonOf<Record<string, unknown>>(a);
   } catch (e) {
@@ -477,7 +498,7 @@ export async function handleReply(c: Company, r: { text: string; subject?: strin
   const qualified = isQualified(c.said, intent);
   const text = cleanText(String(j.reply || ''));
   let ours: Message | null = null;
-  if (text && intent !== 'other') {
+  if (text && intent !== 'other' && intent !== 'passed_on') {
     const ids = (Array.isArray(j.magnets) ? j.magnets : []).map(String).filter((id) => id === 'booking' || gifts.some((x) => x.id === id));
     // A yes always gets what was offered; someone ready always gets the booking link.
     if (intent === 'yes' && open?.link && !c.thread.some((m) => m.magnets?.includes(open.id))) ids.push(open.id);
@@ -492,6 +513,7 @@ export async function handleReply(c: Company, r: { text: string; subject?: strin
   // The handover card already says it all; any other answer is one line.
   else {
     const did = intent === 'other' ? 'Thuso could not tell what they meant, so nothing was sent: a person should read it.'
+      : intent === 'passed_on' ? 'Passed on inside the company, so nothing to do now. When the person it went to writes to us, Thuso answers them in this same conversation.'
       : !ours ? 'No answer from us was needed.'
       : ours.status === 'draft' ? 'Our answer waits for a person to read it before it goes.'
       : settings(tenantId).sendingOn ? "Thuso's answer goes out by itself." : 'Our answer is ready, and goes once Sending is on.';

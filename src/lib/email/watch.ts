@@ -134,6 +134,8 @@ export function replyText(text: string): string {
     const joined = `${l} ${lines[i + 1] || ''}`;
     if (/^On .{4,200}wrote:\s*$/i.test(l.trim()) || /^On .{4,200}wrote:\s*$/i.test(joined.trim())) break;
     if (/^-{2,}\s*Original Message\s*-{2,}/i.test(l.trim()) || /^_{5,}$/.test(l.trim())) break;
+    // A forwarded email below what they wrote is not theirs; with nothing above it, it is all there is.
+    if (/^(-{2,}\s*Forwarded message\s*-{2,}|Begin forwarded message:)$/i.test(l.trim())) { if (out.join('').trim()) break; continue; }
     if (/^From:\s.+/i.test(l.trim()) && out.length) break;
     if (/^Sent from my (iPhone|Android|Samsung|mobile)/i.test(l.trim())) break;
     if (/^--\s*$/.test(l)) break;

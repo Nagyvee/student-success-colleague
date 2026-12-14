@@ -208,14 +208,29 @@ export function findNow(n: number, tenantId = currentTenantId(), now = Date.now(
 
 const FREE = /(^|\.)(gmail|googlemail|outlook|hotmail|live|yahoo|icloud|me|webmail|mweb|telkomsa|vodamail|absamail)\./;
 
-/** Whose answer is this: the one it replies to, the same address, or a colleague at the same company. */
-export function companyFor(o: { from: string; refs: string[] }, tenantId = currentTenantId()): Company | null {
+/** A subject without its "RE:", "FW:" and "[External]" in front, to compare with ours. */
+export function topicOf(subject: string): string {
+  let t = String(subject || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  for (let i = 0; i < 8; i++) {
+    const next = t.replace(/^(\[[^\]]{1,30}\]|\((external|ext)\)|(re|fw|fwd|aw|tr|wg|sv|vs|antw)\s*(\[\d+\])?\s*:)\s*/i, '');
+    if (next === t) break;
+    t = next;
+  }
+  return t;
+}
+
+/** Whose answer is this: the one it replies to, the same address, a colleague at the same company, or (from
+ *  anywhere, for someone our email was forwarded to) our own subject, when only one company had it. */
+export function companyFor(o: { from: string; refs: string[]; subject?: string }, tenantId = currentTenantId()): Company | null {
   const asked = companies(tenantId).filter((c) => c.contactedAt);
   const from = o.from.toLowerCase();
   const domain = domainOf(from.split('@')[1]);
+  const topic = topicOf(o.subject || '');
+  const bySubject = topic.length >= 12 ? asked.filter((c) => c.thread.some((m) => m.who === 'us' && m.status === 'sent' && topicOf(m.subject) === topic)) : [];
   return asked.find((c) => c.thread.some((m) => m.messageId && o.refs.includes(m.messageId)))
     || asked.find((c) => c.contact.email === from || c.second?.first.email === from)
-    || (domain && !FREE.test(`${domain}.`) ? asked.find((c) => c.domain === domain) || null : null);
+    || (domain && !FREE.test(`${domain}.`) ? asked.find((c) => c.domain === domain) : undefined)
+    || (bySubject.length === 1 ? bySubject[0] : null);
 }
 
 const mailBusy = new Set<string>();
@@ -255,10 +270,10 @@ export async function readMailbox(tenantId = currentTenantId(), now = Date.now()
             continue;
           }
           const refs = [mail.inReplyTo, ...(Array.isArray(mail.references) ? mail.references : mail.references ? [mail.references] : [])].filter((x): x is string => Boolean(x));
-          const c = companyFor({ from, refs }, tenantId);
+          const c = companyFor({ from, refs, subject: String(mail.subject || '') }, tenantId);
           const text = replyText(body);
           if (!c || !text) continue;
-          await handleReply(c, { text, subject: String(mail.subject || '').slice(0, 160), from, messageId: mail.messageId, at: mail.date?.getTime() }, tenantId);
+          await handleReply(c, { text, subject: String(mail.subject || '').slice(0, 160), from, name: mail.from?.value?.[0]?.name || '', messageId: mail.messageId, at: mail.date?.getTime() }, tenantId);
           n++;
         }
       }

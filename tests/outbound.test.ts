@@ -759,6 +759,60 @@ test('an answer is matched to its company, also from a colleague, never by a fre
   assert.equal(c.thread.filter((x) => x.status === 'draft').length, 0);
 }));
 
+test('passed on inside the company: nothing to answer and nothing to do; whoever it went to writes, and our answers go to them', () => T(async () => {
+  const c = await contacted({ contact: { name: '', role: '', email: 'info@fastfreight.co.za', phone: '031 555 0000', source: 'x' } });
+  // An inbox that says it sent our email to the right people: understood, so a person is not asked to read it.
+  ai = () => ({ content: [json({ intent: 'passed_on', said: {}, summary: 'An acknowledgement from Promise Cindi: our request was forwarded to the relevant people internally.', magnets: [], reply: 'Hi Promise,\n\nThank you!' })] });
+  const ack = 'Good Day Nkosinathi\n\nHope this finds you well.\n\nThank you for your email and kindly note that your request has been forwarded to the relevant experts for assistance.\n\nKind Regards\nPromise Cindi';
+  assert.equal(await m.out.handleReply(c, { text: ack, subject: `RE: ${FIRST.subject}`, from: 'info@fastfreight.co.za', name: 'Fast Freight Info', messageId: '<p1>' }), 'passed_on');
+  assert.equal(c.thread.filter((x) => x.who === 'us' && x.kind === 'reply').length, 0, 'no answer: we wait for the person it went to');
+  assert.deepEqual([c.stage, c.consent, c.contact.email], ['talking', 'asked', 'info@fastfreight.co.za']);
+  assert.match(posts.at(-1)!.content!, /^\*\*Fast Freight\*\* answered: An acknowledgement .+\nPassed on inside the company, so nothing to do now\. When the person it went to writes to us, Thuso answers them in this same conversation\./);
+  assert.doesNotMatch(posts.at(-1)!.content!, /could not tell/);
+  assert.match(String(asked.at(-1)!.messages[0].content), /passed_on \(they passed our email to someone else there/);
+
+  // The person it went to writes, from their own address: the same conversation, and our answer goes to them.
+  ai = () => ({ content: [json({ intent: 'yes', said: {}, summary: 'Lerato wants the report', magnets: [], reply: 'Hi Lerato,\n\nThank you, here it is. How many juniors are you taking on this year?' })] });
+  const said = 'Hi, Promise passed your email on to me. Yes, please send the report.';
+  assert.equal(m.run.companyFor({ from: 'lerato.dlamini@fastfreight.co.za', refs: [] })?.id, c.id);
+  assert.equal(await m.out.handleReply(c, { text: said, subject: `RE: FW: ${FIRST.subject}`, from: 'Lerato.Dlamini@fastfreight.co.za', name: 'Dlamini, Lerato', messageId: '<p2>' }), 'yes');
+  assert.deepEqual(c.contact, { name: 'Lerato Dlamini', role: '', email: 'lerato.dlamini@fastfreight.co.za', phone: '031 555 0000', source: 'they wrote to us' });
+  assert.match(c.notes, /lerato\.dlamini@fastfreight\.co\.za wrote to us on .+; we had written to info@fastfreight\.co\.za\. Our answers go to lerato\.dlamini@fastfreight\.co\.za now\./);
+  const prompt = String(asked.at(-1)!.messages[0].content);
+  assert.match(prompt, /The last answer is from Lerato Dlamini, lerato\.dlamini@fastfreight\.co\.za, not info@fastfreight\.co\.za: most likely the person our email was passed to/);
+  assert.match(prompt, /US \(to info@fastfreight\.co\.za\): Hi Sipho/);
+  assert.match(prompt, /THEM \(info@fastfreight\.co\.za\): Good Day/);
+  assert.match(String(asked.at(-1)!.system), /You write to: Lerato Dlamini/);
+  const ours = c.thread.at(-1)!;
+  assert.deepEqual(ours.magnets, ['mg_report'], 'a yes gets what was offered');
+  ours.status = 'ready';
+  assert.equal((await m.out.sendMessage(c, ours, 'default', NOW + H)).ok, true);
+  assert.deepEqual([mails.at(-1)!.to, mails.at(-1)!.inReplyTo], ['lerato.dlamini@fastfreight.co.za', '<p2>']);
+}));
+
+test('someone our email was forwarded to, writing from another address, is found by our subject when only one company had it', () => T(async () => {
+  const c = await contacted();
+  c.thread[0].subject = 'A free skills report for Fast Freight';
+  m.st.saveCompany(c);
+  for (const subject of ['RE: FW: A free skills report for Fast Freight', '[External] Fwd: a free skills report for fast freight', 'AW: WG: A free skills report for Fast Freight'])
+    assert.equal(m.run.companyFor({ from: 'lerato@fastfreight-group.com', refs: [], subject })?.id, c.id, subject);
+  assert.equal(m.run.companyFor({ from: 'lerato@gmail.com', refs: [], subject: 'RE: A free skills report for Fast Freight' })?.id, c.id, 'even from a free mailbox: it is our own subject');
+  assert.equal(m.run.companyFor({ from: 'lerato@gmail.com', refs: [], subject: 'Re: Hello' }), null, 'a short or common subject is not enough');
+  assert.equal(m.run.companyFor({ from: 'x@other.co.za', refs: [], subject: 'Re: A free skills report for Fast Freight Durban' }), null);
+  const d = await contacted({ name: 'Slow Freight', domain: 'slowfreight.co.za', contact: { name: '', role: '', email: 'hr@slowfreight.co.za', phone: '', source: 'x' } });
+  d.thread[0].subject = 'A free skills report for Fast Freight';
+  m.st.saveCompany(d);
+  assert.equal(m.run.companyFor({ from: 'lerato@gmail.com', refs: [], subject: 'RE: A free skills report for Fast Freight' }), null, 'two companies had it: not a guess');
+}));
+
+test('the name on an email is kept only when it is a person’s', () => {
+  assert.equal(m.out.personName('Promise Cindi', 'iTOO Special Risks'), 'Promise Cindi');
+  assert.equal(m.out.personName('Cindi, Promise'), 'Promise Cindi');
+  assert.equal(m.out.personName('"Lerato Dlamini"'), 'Lerato Dlamini');
+  for (const n of ['iTOO', 'iTOO Info', 'HR Department', 'Info', 'Fast Freight Recruitment', 'noreply', 'lerato@x.co.za', '', 'Team 4'])
+    assert.equal(m.out.personName(n, 'iTOO Special Risks'), '', n);
+});
+
 test('no answer closes it without another email; only a yes is kept warm, three times at most', () => T(async () => {
   const quiet = await contacted();
   quiet.contactedAt = NOW - 22 * DAY;
