@@ -125,6 +125,8 @@ export async function pumpWaReplies(tenantId = currentTenantId(), now = Date.now
       // "Stop" is done at once, whatever else is going on, and is never argued with.
       const out = texts.map((t) => optOutWords(spokenWords(t))).reduce((a, b) => (a === 'all' || b === 'all' ? 'all' : a || b), null);
       if (out) { done(); await optOut(rec, c, said, out, tenantId); continue; }
+      // A number they typed is the number to call them on (many chat on one number and take calls on another).
+      await import('./askNumber').then((x) => x.numberFromChat(rec, said, 'on WhatsApp', tenantId, now)).catch(() => '');
       // When ManyChat could not pass something on, it shows their last typed message again: not answered a second time.
       const stale = texts.length === 1 && said.length > 12 && said === rec.fields.whatsapp_last_text;
       const { dispatchWhatsAppReply } = await import('@/lib/engine/agentTriggers');

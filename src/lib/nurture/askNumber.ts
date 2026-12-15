@@ -14,7 +14,12 @@ import { log as storeLog } from '@/lib/engine/store';
  * (callback_phone), and the next check (every 30 minutes) hands them to the
  * dialer with it. Until then the dialer is not asked again with the same
  * number, and the daily report lists them as waiting for their number, not
- * as something broken. */
+ * as something broken.
+ *
+ * Any lead, not only these: a number someone writes on WhatsApp or by email is
+ * the number to call them on (in South Africa many chat on one number and take
+ * calls on another). The dialer rings it, and keeps the sign-up number in a
+ * note (numberFromChat). */
 
 const log: typeof storeLog = (actor, level, text, extra = {}) => storeLog(actor, level, text, { dept: 'admissions', ...extra });
 
@@ -95,20 +100,34 @@ export async function askForNumbers(tenantId = currentTenantId(), now = Date.now
   }
 }
 
+/** "15 December". */
+const dayWords = (t: number) => new Date(t).toLocaleDateString('en-ZA', { day: 'numeric', month: 'long', timeZone: 'Africa/Johannesburg' });
+
 /**
- * A reply from someone the dialer could not take for their number: a number in it becomes the number to call,
- * and they go to the dialer at the next check. Returns the number taken, or ''.
+ * A number a lead wrote in a conversation (WhatsApp, email) is the number to call them on: many chat on one
+ * number and take calls on another. It goes on their record as callback_phone; a lead already in the dialer
+ * is rung on it from now on (the number they signed up with stays in a note there), and one not there yet is
+ * handed over with it. `how`: "on WhatsApp", "by email". Returns the number taken, or ''.
  */
-export function numberFromReply(email: string, text: string, now = Date.now()): string {
+export async function numberFromChat(rec: DataRecord, text: string, how: string, tenantId = currentTenantId(), now = Date.now()): Promise<string> {
+  if (rec.sourceId !== LEADS_SOURCE_ID || rec.fields.opted_out === 'yes') return '';
   const p = numberIn(text);
-  if (!p) return '';
+  if (!p || p === rec.phone || p === rec.fields.callback_phone) return '';
+  const given = `${how} on ${dayWords(now)}`;
+  setRecordField(rec.sourceId, rec.key, 'callback_phone', p);
+  setRecordField(rec.sourceId, rec.key, 'number_given_at', new Date(now).toISOString());
+  setRecordField(rec.sourceId, rec.key, 'number_given_how', given);
+  if (rec.fields.preview === 'yes') return p;
+  const { numberToDialer } = await import('./qualify');
+  const sent = await numberToDialer(rec, p, given, tenantId);
+  if (sent.ok) setRecordField(rec.sourceId, rec.key, 'dialer_number', p);
+  log('system', 'info', `${rec.name} gave ${p} as the number to call (${given}): ${sent.ok ? 'the dialer rings it from now on, and keeps their sign-up number in a note' : rec.fields.qualified === 'yes' ? 'they go to the dialer with it' : 'it goes to the dialer with them when they are handed over'}.`);
+  return p;
+}
+
+/** A reply by email: a number in it is the number to call (numberFromChat), for every lead with this address. */
+export async function numberFromReply(email: string, text: string, now = Date.now()): Promise<string> {
   let took = '';
-  for (const r of findRecordsByEmail(email)) {
-    if (r.sourceId !== LEADS_SOURCE_ID || r.fields.qualified !== 'yes' || !noUsableNumber(r.fields) || p === numberToCall(r)) continue;
-    setRecordField(r.sourceId, r.key, 'callback_phone', p);
-    setRecordField(r.sourceId, r.key, 'number_given_at', new Date(now).toISOString());
-    log('system', 'info', `${r.name} sent their cellphone number (${p}): they go to the dialer at the next check.`);
-    took = p;
-  }
+  for (const r of findRecordsByEmail(email)) took = (await numberFromChat(r, text, 'by email', currentTenantId(), now)) || took;
   return took;
 }

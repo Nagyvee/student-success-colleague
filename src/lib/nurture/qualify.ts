@@ -78,7 +78,8 @@ export function leadBrief(rec: Pick<DataRecord, 'name' | 'email' | 'phone' | 'fi
     `Source: ${leadChannel(f).replace(UNKNOWN_CHANNEL, 'not recorded')}${f.campaign_name ? ` · ${clean(f.campaign_name, 60)}` : ''}${f.ad_name ? ` · ${clean(f.ad_name, 60)}` : ''}`,
     `Engagement: ${f.engagement_score || '0'} points${did.length ? ` · ${did.join(', ')}` : ''}`,
     q.bestTime ? `Best time to call: ${clean(q.bestTime, 60)}` : '',
-    q.phone && q.phone !== rec.phone ? `Call this number: ${clean(q.phone, 30)} (the sheet has ${rec.phone || 'none'})` : '',
+    // Many chat on one number and take calls on another: the one they gave is the one to ring.
+    q.phone && q.phone !== rec.phone ? `Number to call: ${clean(q.phone, 30)} (they gave it${f.number_given_how && q.phone === f.callback_phone ? ` ${clean(f.number_given_how, 60)}` : ''}). On sign-up: ${rec.phone || 'none'}.` : '',
     q.note ? `They said: "${clean(q.note, 400)}"` : f.last_reply ? `Their last reply: "${clean(f.last_reply, 300)}"` : '',
   ];
   return lines.filter(Boolean).join('\n');
@@ -117,6 +118,26 @@ export interface CardView {
   outside?: { why: string; phone: string };
   /** The lead in the dialer. */
   url?: string;
+}
+
+/** A number a lead gave in a conversation, sent to their lead in the dialer: rung from now on, the old one kept in a note. */
+export async function numberToDialer(rec: Pick<DataRecord, 'name' | 'fields'>, phone: string, how: string, tenantId = currentTenantId()): Promise<{ ok: boolean; error?: string }> {
+  const s = handoffSettings(tenantId);
+  const id = rec.fields.dialer_lead_id || '';
+  if (!s.dialerUrl || !s.dialerKey || !/^[0-9a-f-]{36}$/i.test(id)) return { ok: false, error: 'not in the dialer' };
+  try {
+    const res = await fetch(`${s.dialerUrl}/api/v1/leads/${id}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${s.dialerKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone, phone_how: `they gave it to Thuso ${how}`.slice(0, 120) }),
+      signal: AbortSignal.timeout(20000),
+      cache: 'no-store',
+    });
+    const j = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; phone_error?: string };
+    return res.ok && j.ok && !j.phone_error ? { ok: true } : { ok: false, error: j.phone_error || j.error || `HTTP ${res.status}` };
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
 }
 
 /** The card itself: a title (linked to the dialer), one or two short lines, and where the rest is. */
@@ -216,6 +237,11 @@ async function handOverInDialer(s: ReturnType<typeof handoffSettings>, rec: Pick
       body: JSON.stringify({
         row_id: f.dialer_row_id || undefined, lead_id: f.dialer_lead_id || undefined,
         name: rec.name, phone: clean(o.phone || rec.phone, 30) || undefined, email: rec.email || undefined,
+        // A number they gave to be called on: the dialer rings it from now on, and keeps the sign-up one in a note.
+        ...(o.phone && clean(o.phone, 30) !== rec.phone ? {
+          call_phone: clean(o.phone, 30), other_phone: rec.phone || undefined,
+          call_how: `they gave it to Thuso${f.number_given_how && o.phone === f.callback_phone ? ` ${clean(f.number_given_how, 60)}` : ''}`,
+        } : {}),
         source: sourceFor(f), programme: leadProgramme(f) || undefined,
         notes: o.notes, source_detail: o.sourceDetail.slice(0, 200),
         qualified_at: o.qualifiedAt,
@@ -440,6 +466,8 @@ export async function qualifyLead(sourceId: string, key: string, q: QualifyInput
   if (!rec) return null;
   const f = rec.fields;
   if (f.dialer_closed === 'yes') return closedByTeam(rec, q);
+  // A number they gave earlier in a conversation (askNumber.ts) is the one to call, unless they give one now.
+  if (!q.phone && f.callback_phone) q = { ...q, phone: f.callback_phone };
   const before = f.qualified_reason as QualifyReason | undefined;
   const already = f.qualified === 'yes';
   const news = !already || (QUALIFY_REASON[q.reason].now && (!before || !QUALIFY_REASON[before]?.now)) || (QUALIFY_REASON[q.reason].now && Date.now() - Date.parse(f.qualified_at || '') > 24 * 3600_000);

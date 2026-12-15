@@ -30,7 +30,8 @@ type M = {
 };
 let m: M;
 const T = <R>(fn: () => Promise<R> | R) => m.ctx.withTenant('default', fn);
-const handoffs: { name: string; phone?: string }[] = [];
+const handoffs: { name: string; phone?: string; call_phone?: string; other_phone?: string; call_how?: string }[] = [];
+const patches: { id: string; body: { phone?: string; phone_how?: string } }[] = [];
 const realFetch = globalThis.fetch;
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'Content-Type': 'application/json' } });
 // Tuesday 15 December 2026, 10:00 in South Africa.
@@ -43,13 +44,15 @@ before(async () => {
     if (u.host !== 'dialer.example.test') return realFetch(input, init);
     if (u.pathname === '/api/v1/handoff' && init?.method === 'POST') {
       const body = JSON.parse(String(init.body || '{}'));
-      handoffs.push({ name: body.name, phone: body.phone });
+      handoffs.push({ name: body.name, phone: body.phone, ...(body.call_phone ? { call_phone: body.call_phone, other_phone: body.other_phone, call_how: body.call_how } : {}) });
       // The dialer takes a full number only.
       return /^\+27[6-8]\d{8}$/.test(body.phone || '')
         ? json({ ok: true, outcome: 'created', lead_id: '77777777-7777-4777-8777-777777777777', stage: 'New Lead', assigned_to: { id: 'ag-1', name: 'Thabile Mhlanga' } })
         : json({ ok: false, error: `This lead needs a usable phone number (got "${body.phone}").` }, 422);
     }
     if (u.pathname === '/api/v1/agents') return json({ ok: true, agents: [] });
+    const lead = /^\/api\/v1\/leads\/([\w-]+)$/.exec(u.pathname);
+    if (lead && init?.method === 'PATCH') { patches.push({ id: lead[1], body: JSON.parse(String(init.body || '{}')) }); return json({ ok: true, lead: { id: lead[1] } }); }
     return json({ ok: false, error: 'not here' }, 404);
   }) as typeof fetch;
   m = {
@@ -66,7 +69,7 @@ before(async () => {
   await T(() => m.acc.updateTenantIntegrations('default', { liveOutreachEnabled: true, handoff: { dialerOn: true } }));
 });
 
-beforeEach(() => { handoffs.length = 0; });
+beforeEach(() => { handoffs.length = 0; patches.length = 0; });
 
 const lead = (key: string, fields: Record<string, string>, phone = '+27837377', email = key) => m.rec.upsertRecord(m.src.LEADS_SOURCE_ID, {
   key, name: fields.name || 'Nomthandazo Simelane', email, phone,
@@ -113,21 +116,45 @@ test('refused for their number: the dialer is not asked again with it; they are 
   assert.match(mail!.text || '', /reply to this email with your cellphone number/);
   assert.equal(await m.an.askForNumbers('default', NOW + 3_600_000), 0, 'once');
 
-  // Their answer: the number is taken, and the next check hands them over with it.
-  assert.equal(m.an.numberFromReply('nomthandazo@example.com', 'Sorry! It is 083 737 7123.'), '+27837377123');
+  // Their answer: the number is taken, and the next check hands them over with it (the sign-up one goes along, for the note).
+  assert.equal(await m.an.numberFromReply('nomthandazo@example.com', 'Sorry! It is 083 737 7123.', NOW), '+27837377123');
   assert.equal(rec().fields.callback_phone, '+27837377123');
+  assert.equal(rec().fields.number_given_how, 'by email on 15 December');
   await m.pipe.catchUpQualified('default');
-  assert.deepEqual(handoffs.at(-1), { name: 'Nomthandazo Simelane', phone: '+27837377123' });
+  assert.deepEqual(handoffs.at(-1), { name: 'Nomthandazo Simelane', phone: '+27837377123', call_phone: '+27837377123', other_phone: '+27837377', call_how: 'they gave it to Thuso by email on 15 December' });
   assert.match(rec().fields.dialer_status, /^added to the dialer/);
-  assert.equal(m.an.numberFromReply('nomthandazo@example.com', 'My other number is 082 000 1111'), '', 'once they are in, a reply changes nothing');
+  // In the dialer now: another number they give goes straight to their lead there.
+  assert.equal(await m.an.numberFromReply('nomthandazo@example.com', 'Actually use 082 000 1111 for calls', NOW), '+27820001111');
+  assert.deepEqual(patches.at(-1), { id: '77777777-7777-4777-8777-777777777777', body: { phone: '+27820001111', phone_how: 'they gave it to Thuso by email on 15 December' } });
+  assert.equal(rec().fields.dialer_number, '+27820001111');
 }));
 
-test('no number in the reply, or someone not waiting for one: nothing changes', () => T(() => {
+test('a number typed on WhatsApp is the number to call: the dialer rings it, the sign-up one stays in a note', () => T(async () => {
+  lead('mbali@example.com', { name: 'Mbali Ngubane', qualified_reason: 'hot', dialer_status: 'added to the dialer as a new lead', dialer_lead_id: '88888888-8888-4888-8888-888888888888' }, '+27821234567');
+  const r = m.rec.getRecord(m.src.LEADS_SOURCE_ID, 'mbali@example.com')!;
+  assert.equal(await m.an.numberFromChat(r, 'Please call me on 073 868 4949, this one is only WhatsApp', 'on WhatsApp', 'default', NOW), '+27738684949');
+  assert.deepEqual(patches.at(-1), { id: '88888888-8888-4888-8888-888888888888', body: { phone: '+27738684949', phone_how: 'they gave it to Thuso on WhatsApp on 15 December' } });
+  const again = m.rec.getRecord(m.src.LEADS_SOURCE_ID, 'mbali@example.com')!;
+  assert.equal(await m.an.numberFromChat(again, 'yes 073 868 4949', 'on WhatsApp', 'default', NOW), '', 'the same number twice: once');
+  assert.equal(patches.length, 1);
+  // Not in the dialer yet: kept, and handed over with it later (the brief says both numbers).
+  lead('new@example.com', { name: 'New Lead', qualified: '', dialer_status: '' }, '+27821110000');
+  const n = m.rec.getRecord(m.src.LEADS_SOURCE_ID, 'new@example.com')!;
+  assert.equal(await m.an.numberFromChat(n, 'my number for calls is 0611234567', 'on WhatsApp', 'default', NOW), '+27611234567');
+  assert.equal(patches.length, 1, 'nothing to tell the dialer yet');
+  const now = m.rec.getRecord(m.src.LEADS_SOURCE_ID, 'new@example.com')!;
+  const brief = m.q.leadBrief(now, { reason: 'call', phone: now.fields.callback_phone });
+  assert.match(brief, /^Number to call: \+27611234567 \(they gave it on WhatsApp on 15 December\)\. On sign-up: \+27821110000\.$/m);
+}));
+
+test('no number in the reply, their own number, or someone who unsubscribed: nothing changes', () => T(async () => {
   lead('quiet@example.com', { name: 'Quiet Lead' });
-  assert.equal(m.an.numberFromReply('quiet@example.com', 'I will send it later'), '');
-  lead('fine@example.com', { name: 'Fine Lead', dialer_status: 'moved to New in the dialer' }, '+27821112222');
-  assert.equal(m.an.numberFromReply('fine@example.com', 'Call 082 999 8888 instead'), '', 'in the dialer already: the team has them');
-  assert.equal(m.rec.getRecord(m.src.LEADS_SOURCE_ID, 'fine@example.com')!.fields.callback_phone, undefined);
+  assert.equal(await m.an.numberFromReply('quiet@example.com', 'I will send it later'), '');
+  lead('same@example.com', { name: 'Same Number' }, '+27821112222');
+  assert.equal(await m.an.numberFromReply('same@example.com', 'my number is 082 111 2222'), '', 'the number we have already');
+  lead('gone@example.com', { name: 'Gone Lead', opted_out: 'yes' }, '+27821113333');
+  assert.equal(await m.an.numberFromReply('gone@example.com', 'Call 082 999 8888'), '');
+  assert.equal(m.rec.getRecord(m.src.LEADS_SOURCE_ID, 'gone@example.com')!.fields.callback_phone, undefined);
 }));
 
 test('the report lists them as waiting for their number, not as critical', () => T(() => {

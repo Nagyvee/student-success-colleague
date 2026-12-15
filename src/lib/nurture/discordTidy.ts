@@ -71,7 +71,8 @@ export function parseOldCard(card: OldCard, now: LeadNow = () => ({})): CardView
   const eng = /^Engagement: (\d+) points?(?: · (.+))?$/m.exec(d);
   const inDialer = /^In the dialer: /m.test(d);
   const outside = /^Not in the dialer \((.*)\): call from here\.$/m.exec(d);
-  const phone = (/^Call this number: (\S+)/m.exec(d)?.[1] || line('Phone')).replace(/^none$/, '');
+  // "Call this number" on the cards posted before; "Number to call" in the brief since.
+  const phone = (/^(?:Call this number|Number to call): (\S+)/m.exec(d)?.[1] || line('Phone')).replace(/^none$/, '');
   const today = inDialer ? now(line('Email').toLowerCase()) : {};
   return {
     name: title.slice(0, cut).trim(),
