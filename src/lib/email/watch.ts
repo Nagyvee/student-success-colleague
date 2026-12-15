@@ -199,6 +199,8 @@ export async function checkReplies(tenantId = currentTenantId(), opts: { force?:
           if (!isReplyToThuso(mail, { sentIds: (id) => sentByThuso(id, tenantId), sentSubjects: subjectsSentTo(email) })) { ignored++; note(st, { ts: Date.now(), from: email, subject, action: 'left for a person: not a reply to an email Thuso sent' }); continue; }
           const text = replyText(mail.text || (typeof mail.html === 'string' ? mail.html.replace(/<[^>]+>/g, ' ') : ''));
           if (!text) { ignored++; continue; }
+          // Someone the dialer could not take for their number wrote it here: it becomes the number to call.
+          await import('@/lib/nurture/askNumber').then((a) => a.numberFromReply(email, text)).catch(() => '');
           // A few AI answers a day per person, then a person takes over.
           const day = Date.now() - 86_400_000;
           const times = (st.answered[email] || []).filter((t) => t > day);

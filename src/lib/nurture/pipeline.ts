@@ -6,6 +6,7 @@ import { liveAllowed } from '@/lib/email/pause';
 import { log as storeLog } from '@/lib/engine/store';
 import { HANDED_OVER, QUALIFY_REASON, dialerConnection, discordUserId, discordWebhook, isDiscordHook, leadBrief, sendToDialer, type QualifyReason } from './qualify';
 import { noteJourney } from './journey';
+import { BAD_NUMBER, askForNumbers, noUsableNumber, numberToCall } from './askNumber';
 
 /* Thuso and the dialer, kept in step (every 30 minutes, and when the server starts).
  *
@@ -38,6 +39,8 @@ export async function dialerUpkeep(tenantId = currentTenantId()): Promise<void> 
   busy.add(tenantId);
   try {
     await catchUpQualified(tenantId);
+    // Refused for a number that is not a full one: they are asked for theirs, by email.
+    await askForNumbers(tenantId).catch(() => 0);
     await readPipeline(tenantId);
   } finally {
     busy.delete(tenantId);
@@ -49,7 +52,9 @@ export async function catchUpQualified(tenantId = currentTenantId()): Promise<{ 
   const ti = getTenantIntegrations(tenantId);
   if (!ti.handoff?.dialerOn || !liveAllowed(ti.liveOutreachEnabled)) return [];
   const due = listRecords(LEADS_SOURCE_ID).filter((r) => r.fields.qualified === 'yes' && r.fields.preview !== 'yes'
-    && r.fields.opted_out !== 'yes' && r.fields.dialer_closed !== 'yes' && r.fields.dialer_handed_over !== HANDED_OVER);
+    && r.fields.opted_out !== 'yes' && r.fields.dialer_closed !== 'yes' && r.fields.dialer_handed_over !== HANDED_OVER
+    // Refused for their number: not tried again until a new number comes in (askNumber.ts).
+    && !(noUsableNumber(r.fields) && r.fields.dialer_failed_phone === numberToCall(r)));
   const done: { name: string; words: string; where?: string; assignee?: string; discord?: string; was?: string; changed?: boolean }[] = [];
   for (const r of due) {
     const reason = (QUALIFY_REASON[r.fields.qualified_reason as QualifyReason] ? r.fields.qualified_reason : 'hot') as QualifyReason;
@@ -59,7 +64,11 @@ export async function catchUpQualified(tenantId = currentTenantId()): Promise<{ 
     const sent = await sendToDialer(r.sourceId, r.key, q, brief, tenantId);
     // A dialer without the hand-over yet: try again next time.
     if (sent.reply.missing) return done;
-    if (!sent.reply.ok) { done.push({ name: r.name, words: sent.words }); continue; }
+    if (!sent.reply.ok) {
+      if (BAD_NUMBER.test(sent.words)) setRecordField(r.sourceId, r.key, 'dialer_failed_phone', numberToCall(r));
+      done.push({ name: r.name, words: sent.words });
+      continue;
+    }
     const assignee = sent.reply.assigned?.name;
     // Worth telling the team: a lead that moved, or whose owner is new. Never one the team closed (it stays where it is).
     const changed = sent.reply.outcome !== 'closed' && (['released', 'created', 'merged', 'reset', 'reassigned'].includes(sent.reply.outcome || '') || Boolean(assignee && assignee !== hadOwner));

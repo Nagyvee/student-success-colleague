@@ -11,6 +11,7 @@ import { leadProgramme } from './programmes';
 import { leadProfile } from './profile';
 import { UNKNOWN_CHANNEL, leadChannel } from './channel';
 import { noteJourney } from './journey';
+import { BAD_NUMBER } from './askNumber';
 
 /* A qualified lead goes to the people who close.
  *
@@ -123,7 +124,12 @@ export function leadCard(v: CardView): { title: string; url?: string; descriptio
   const facts = [v.programme, `${v.points || '0'} points${v.did.length ? `: ${v.did.join(', ')}` : ''}`, !v.hot && v.bestTime ? `best time: ${v.bestTime}` : ''];
   const lines = [facts.filter(Boolean).join(' · ')];
   if (!v.hot && v.quote) lines.push(`“${clean(v.quote, 160)}${v.quote.length > 160 ? '…' : ''}”`);
-  if (v.outside) lines.push(`Not in the dialer (${clean(v.outside.why, 80)}): call ${v.outside.phone || 'them'} from here.`);
+  if (v.outside) {
+    // A number that is not a full one cannot be called from here either: Thuso asks them for it (askNumber.ts).
+    lines.push(BAD_NUMBER.test(v.outside.why)
+      ? `Not in the dialer: ${v.outside.phone || 'there is no number'}${v.outside.phone ? ' is not a full cellphone number' : ''}. Thuso emails them for it.`
+      : `Not in the dialer (${clean(v.outside.why, 80)}): call ${v.outside.phone || 'them'} from here.`);
+  }
   const first = (v.assignee || '').split(/\s+/)[0];
   const footer = !v.inDialer ? 'Thuso' : `${first ? `In ${first}’s leads` : 'In the dialer, not given to anyone yet'} · the full brief is in their notes`;
   return { title: `${v.name} ${v.said}`.slice(0, 250), ...(v.url ? { url: v.url } : {}), description: lines.join('\n').slice(0, 900), footer };

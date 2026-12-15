@@ -10,6 +10,7 @@ import { discordWebhook, isDiscordHook } from './qualify';
 import { UNKNOWN_CHANNEL, leadChannel } from './channel';
 import { KINDS, fixedProblems, openProblems, safeReason, type Problem } from '@/lib/engine/problems';
 import { silentWhatsApps, whatsappDay } from './whatsapp';
+import { noUsableNumber, numberToCall } from './askNumber';
 import { getAcademyContext, getTenantIntegrations } from '@/lib/auth/accounts';
 
 /* The Admissions daily report, in the team's Discord channel.
@@ -139,7 +140,10 @@ function problemFields(recs: DataRecord[], from: number, to: number, wa: ReturnT
     ]);
   }
   // Someone said yes, and the sales team does not have them.
-  const lost = recs.filter((r) => r.fields.qualified === 'yes' && r.fields.opted_out !== 'yes' && r.fields.dialer_in !== 'yes' && /^failed/.test(r.fields.dialer_status || '') && stamp(r.fields.qualified_at) > to - 14 * DAY_MS);
+  const failed = recs.filter((r) => r.fields.qualified === 'yes' && r.fields.opted_out !== 'yes' && r.fields.dialer_in !== 'yes' && /^failed/.test(r.fields.dialer_status || '') && stamp(r.fields.qualified_at) > to - 14 * DAY_MS);
+  // Refused for a number that is not a full one: nobody can call them, so it is not "call them now". Thuso asks them.
+  const noNumber = failed.filter((r) => noUsableNumber(r.fields));
+  const lost = failed.filter((r) => !noUsableNumber(r.fields));
   if (lost.length) box(`${plural(lost.length, 'qualified lead')} not in the dialer`, [
     names(lost.map((r) => `${r.name.slice(0, 60)}${r.phone ? ` (${r.phone})` : ''}`)) + '.',
     `Why: ${sentence(safeReason((lost[0].fields.dialer_status || '').replace(/^failed: ?/, '')))}`,
@@ -147,6 +151,18 @@ function problemFields(recs: DataRecord[], from: number, to: number, wa: ReturnT
   ]);
 
   const look: string[] = [];
+  if (noNumber.length) {
+    const asked = noNumber.filter((r) => r.fields.number_asked_at);
+    const noEmail = noNumber.filter((r) => !r.email);
+    const toAsk = noNumber.length - asked.length - noEmail.length;
+    const them = (n: number, all: number) => (n === all ? (n === 1 ? 'them' : 'them all') : String(n));
+    look.push([
+      `• ${plural(noNumber.length, 'qualified lead')} the dialer cannot take: no full cellphone number (${names(noNumber.map((r) => `${r.name.slice(0, 60)}, ${numberToCall(r) || 'none'}`), 5)}).`,
+      asked.length ? `Thuso emailed ${them(asked.length, noNumber.length)} for their number; when they reply with it, they go to the dialer by themselves.` : '',
+      toAsk > 0 ? `Thuso emails ${them(toAsk, noNumber.length)} for their number, between 08:00 and 18:00.` : '',
+      noEmail.length ? `${names(noEmail.map((r) => r.name.slice(0, 60)), 5)}: no email address either, so only their form can tell you; if you find a number, add them in the dialer.` : '',
+    ].filter(Boolean).join(' '));
+  }
   const line = (p: Problem) => `• ${KINDS[p.key].what}, since ${when(p.firstAt)}: ${sentence(p.why)}${p.people.length ? ` (${names(p.people, 5)})` : ''} ${KINDS[p.key].fix}`;
   for (const p of open.filter((x) => !x.critical)) look.push(line(p));
   if (wa.failed.length && !open.some((p) => p.key === 'whatsapp')) look.push(`• WhatsApp could not be sent to ${names(wa.failed.map((x) => x.name))}: ${sentence(wa.failed[0].why)}`);
