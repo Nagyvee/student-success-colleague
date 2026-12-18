@@ -522,7 +522,8 @@ function validDraft(x: unknown, resIds: Set<string>): Draft | null {
 
 function writerContext() {
   const ti = getTenantIntegrations(currentTenantId());
-  const known = [ti.academyFocus ? `Programmes: ${ti.academyFocus}` : '', ti.agentKnowledge || '', bankKnowledge(2500)].filter(Boolean).join('\n');
+  // The current offers (and that an ended one, like Black Friday, is over): never an offer that has ended.
+  const known = [ti.academyFocus ? `Programmes: ${ti.academyFocus}` : '', ti.agentKnowledge || '', bankKnowledge(2500), liveOffersText()].filter(Boolean).join('\n');
   const shareable = bankDoc.get().filter((r) => r.enabled && SHAREABLE.includes(r.kind)).slice(0, 20);
   return { known, shareable, applyUrl: (ti.applyUrl || '').trim() };
 }
@@ -700,13 +701,21 @@ export function previewReminder(kind: 'soon' | 'last', text: { subject: string; 
   return renderForLead(msg, sample, { name: 'Naledi', office: 'Admissions' }, offer ? { voucher: { code: 'MEL-THAN-7K3Q', expiresAt, offer } } : {});
 }
 
-/** Offers the agents may use when selling: approved, not ended, said exactly as written. */
-export function liveOffersText(): string {
-  const now = Date.now();
+/** Which offers are live, in a few characters: it changes when one is approved, edited, extended or ends. */
+export function liveOffersKey(now = Date.now()): string {
+  return libraryDoc.get().filter((m) => m.stage === 'offer' && isLive(m, now))
+    .map((m) => `${m.id}:${m.expiresAt || 0}:${m.approvedAt || 0}`).sort().join('|');
+}
+
+/** Offers the agents may use when selling: approved, not ended, said exactly as written, with their conditions. */
+export function liveOffersText(now = Date.now()): string {
   const offers = libraryDoc.get().filter((m) => m.stage === 'offer' && isLive(m, now));
-  if (!offers.length) return '';
+  const today = new Date(now).toLocaleDateString('en-ZA', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Johannesburg' });
+  // An offer that ended may still be in the knowledge text (Black Friday, after 30 November): it is over.
+  const ended = `Today is ${today}. Any other offer, discount or voucher you may know of whose end date has passed is over: never offer it.`;
+  if (!offers.length) return ended;
   const generic = { first_name: 'there', programme: 'the programme', academy: getAcademyContext().academyName, sender: '' };
-  return `Current offers (use only these, exactly as written, and say when they end):\n${offers.map((m) => `- ${mergeText(m.subject, generic)}: ${mergeText(m.body, generic).replace(/^Hi there,\s*/i, '').replace(/\s+/g, ' ').slice(0, 320)}${m.expiresAt ? ` (ends ${new Date(m.expiresAt).toLocaleDateString('en-ZA', { day: 'numeric', month: 'long' })})` : ''}`).join('\n')}`;
+  return `Current offers (use only these, exactly as written, with their conditions, and say when they end):\n${offers.map((m) => `- ${mergeText(m.subject, generic)}: ${mergeText(m.body, generic).replace(/^Hi there,\s*/i, '').replace(/\s+/g, ' ').slice(0, 900)}${m.expiresAt ? ` (ends ${new Date(m.expiresAt).toLocaleDateString('en-ZA', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Johannesburg' })})` : ''}${m.cta.target === 'url' && m.cta.url ? ` Link: ${m.cta.url}` : ''}`).join('\n')}\n${ended}\nAn offer someone applies for and the team confirms (a scholarship): say they can apply for it, never that they have it or were awarded it.`;
 }
 
 /** The conversation so far, for an agent about to reply. */

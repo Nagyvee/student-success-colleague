@@ -55,6 +55,8 @@ test('the list: import, add, choose, undo, edit, stages, export', async () => {
   await post({ action: 'decide', ids: [id], yes: true });
   assert.equal((await post({ action: 'edit', id, contact: { email: 'not an address' } })).error, 'That is not an email address.');
   assert.equal((await post({ action: 'edit', id, contact: { name: 'Ann', email: 'ann@cmd.co.za' }, notes: 'Met at an expo', callAt: '2026-12-01T10:00' })).ok, true);
+  // A break that is over: the holiday break (from 18 December) would hold the first email back whatever the day.
+  await T(() => m.st.saveSettings({ closedFrom: '2026-01-05', openOn: '2026-01-06' }));
   await T(() => m.out.draftNext());
   const c = (await (await get(`?company=${id}`)).json()).company;
   assert.equal(c.thread.length, 1);

@@ -190,6 +190,9 @@ export interface ProgrammeVideo {
   views: number;
   /** The script mentions an offer that ends on this day: the video is rewritten after it. */
   validUntil?: number | null;
+  /** The live offers it was made with (library.ts liveOffersKey): when they change (one approved, extended or
+   *  ended), it is rewritten with what is current. */
+  offersKey?: string;
   /** The price scene for viewers who need a student loan (offers do not apply to them): it replaces "price" for them. */
   loanPrice?: LessonSlide | null;
 }

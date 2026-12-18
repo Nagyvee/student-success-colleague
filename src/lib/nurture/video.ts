@@ -4,6 +4,7 @@ import { meta, metaDoc, bumpStat, nid } from './store';
 import { matchProgramme, leadProgramme, programmeList } from './programmes';
 import { leadProfile } from './profile';
 import { bankKnowledge } from './bank';
+import { liveOffersKey, liveOffersText } from './library';
 import { LEAD_VISUALS, SCENE_ICONS, clampWords, cleanScene, sceneComplete, visualOf } from '@/lib/lessonScene';
 import { generateJSON, isStr, noEmoji, obj } from '@/lib/ai/llm';
 import { getAcademyContext, getTenantIntegrations } from '@/lib/auth/accounts';
@@ -97,7 +98,9 @@ export async function buildProgrammeVideo(programme: string): Promise<ProgrammeV
   const p = programme.trim().slice(0, 80) || 'general';
   const name = presenter();
   const topic = p === 'general' ? `studying tech at ${ac.academyName} (all programmes)` : `the ${p} programme at ${ac.academyName}`;
-  const known = [ti.academyFocus ? `Programmes: ${ti.academyFocus}` : '', ti.agentKnowledge || '', bankKnowledge(2500)].filter(Boolean).join('\n');
+  // The current offers (the 60% scholarship), and that one which ended (Black Friday) is over.
+  const offersKey = liveOffersKey();
+  const known = [ti.academyFocus ? `Programmes: ${ti.academyFocus}` : '', ti.agentKnowledge || '', bankKnowledge(2500), liveOffersText()].filter(Boolean).join('\n');
   const today = new Date().toISOString().slice(0, 10);
   let validUntil: number | null = null;
   let loanPrice: LessonSlide | null = null;
@@ -114,7 +117,7 @@ Ten scenes, in this order:
 4. "photo": how classes work (live online classes, mentors, a class you belong to; optional campus days at our Rosebank campus). No days or times, no other campuses. kicker, heading (max 6 words), caption (max 12 words).
 5. "timeline": the months ahead. scene.nodes = 3 or 4 steps, each {"label": the period (e.g. "Months 1-4"), "note": what happens (max 6 words)}.
 6. "careers": the jobs this path leads to. scene.nodes = 4 to 6 job titles from what you know, each {"label": max 4 words, "icon"}.
-7. "price": what it costs and the current offers. scene.rows = 1 to 3 cards, each {"label": max 4 words (e.g. "Accredited, paid in full"), "was": the standard fee as written (e.g. "R 74 999") or omit, "now": the price they would pay (e.g. "R 37 499" or "R 3 997/month"), "note": the condition and its end date (max 7 words)}. scene.caption = one line about other ways to pay (monthly plans, student loans), max 14 words. Quote amounts exactly as written above.
+7. "price": what it costs and the current offers (only those under "Current offers" above, with their conditions; never an offer whose end date has passed). scene.rows = 1 to 3 cards, each {"label": max 4 words (e.g. "Accredited, paid in full"), "was": the standard fee as written (e.g. "R 74 999") or omit, "now": the price they would pay (e.g. "R 37 499" or "R 3 997/month"), "note": the condition and its end date (max 7 words)}. scene.caption = one line about other ways to pay (monthly plans, student loans), max 14 words. Quote amounts exactly as written above.
 8. "photo": the people and the support (mentors, career coach, internship with a hiring partner). kicker, heading, caption.
 9. "recap": scene.nodes = 3 or 4 reasons to choose this path with us, each {"label": max 6 words, "icon"}.
 10. "cta": the next step: tap "Yes, I want to enrol" below and a Student Advisor calls them to set everything up (or reply to the email with a question). Short and warm; never mention an application form.
@@ -153,6 +156,7 @@ JSON: {"valid_until": "YYYY-MM-DD" or null, "slides": [{"visual": "...", "headin
     views: prev?.views || 0,
     validUntil: ai ? validUntil : null,
     loanPrice: ai ? loanPrice : null,
+    offersKey,
   };
   m.videos = [video, ...m.videos.filter((v) => v.id !== video.id)].slice(0, MAX_VIDEOS);
   metaDoc.save();
@@ -164,10 +168,22 @@ JSON: {"valid_until": "YYYY-MM-DD" or null, "slides": [{"visual": "...", "headin
   return video;
 }
 
-/** Videos whose offer has ended are rewritten with what is current (checked by the always-on pump). */
-export async function refreshExpiredVideos(): Promise<number> {
-  const due = meta().videos.filter((v) => v.validUntil && v.validUntil < Date.now());
-  for (const v of due) await buildProgrammeVideo(v.programme);
+const refreshing = new Set<string>();
+
+/** Videos made with other offers than the live ones (one approved, extended or ended since), or whose offer has
+ *  ended, are rewritten with what is current (checked by the always-on pump). One round at a time. */
+export async function refreshExpiredVideos(now = Date.now()): Promise<number> {
+  const tid = currentTenantId();
+  if (refreshing.has(tid)) return 0;
+  const key = liveOffersKey(now);
+  const due = meta().videos.filter((v) => (v.validUntil && v.validUntil < now) || (v.viaAi && v.offersKey !== key));
+  if (!due.length) return 0;
+  refreshing.add(tid);
+  try {
+    for (const v of due) await buildProgrammeVideo(v.programme);
+  } finally {
+    refreshing.delete(tid);
+  }
   return due.length;
 }
 
@@ -192,7 +208,7 @@ export async function buildPersonalScenes(rec: Pick<DataRecord, 'key' | 'name' |
   const facts = Object.entries(rec.fields)
     .filter(([k, v]) => v && v.length < 400 && /^(interest|programme|source|campaign|message|notes|question|fit_track|fit_programme|last_clicked|last_reply|lead_brief|status|who|why)$/.test(k))
     .map(([k, v]) => `- ${k}: ${v}`).join('\n');
-  const known = [ti.academyFocus ? `Programmes: ${ti.academyFocus}` : '', ti.agentKnowledge || '', bankKnowledge(1500)].filter(Boolean).join('\n');
+  const known = [ti.academyFocus ? `Programmes: ${ti.academyFocus}` : '', ti.agentKnowledge || '', bankKnowledge(1500), liveOffersText()].filter(Boolean).join('\n');
   const slides = await generateJSON<LessonSlide[]>({
     system: `You are ${presenter()}, an admissions consultant at ${ac.academyName}, a tech academy in South Africa. ${first} is seriously considering ${programme}, and you are making them a short personal video. Warm, specific, confident, never pushy; natural South African English; no emoji. Facts: only what you know below; never invent fees, salaries, statistics, dates or promises. Reply with one JSON object only.`,
     prompt: `What we know about ${first}:\n${facts || '- only their interest'}\n${conversation ? `\n${conversation}\n` : ''}${known ? `\nWhat you know about the academy:\n${known}\n` : ''}
