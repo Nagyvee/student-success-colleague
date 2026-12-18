@@ -150,3 +150,27 @@ test('videos follow the offers: made with other offers (Black Friday), they are 
   // When the offer ends, the key changes again: the videos are rewritten without it.
   assert.notEqual(m.lib.liveOffersKey(m.os.SCHOLARSHIP_ENDS + 60_000), key);
 }));
+
+test('the first version, with the website button, is brought up to date: approved stays approved, edits stay', () => T(() => {
+  const old = { ...m.os.SCHOLARSHIP, key: 'scholarship-v1', name: '60% scholarship (apply by 25 January 2027)', older: undefined,
+    cta: { target: 'url' as const, label: 'Apply for the scholarship', url: 'https://www.melsoftacademy.com/apply?scholarship=1' },
+    waBody: `${m.os.SCHOLARSHIP.waBody} Shall I send you the link to apply?`, infoUrl: undefined };
+  const [v1] = m.os.seedOffers('default', NOW, [old]);
+  // Approved, and its subject changed by the team.
+  const { saveMessage } = m.lib;
+  saveMessage({ ...v1, id: v1.id, subject: '{{first_name}}, our 60% scholarship is open' });
+  assert.equal(m.lib.approveMessage(v1.id, 'Thabile').error, undefined);
+  m.os.seedOffers('default', NOW + 60_000, [{ ...m.os.SCHOLARSHIP, key: 'scholarship-v1' }]);
+  const now = m.lib.getMessage(v1.id)!;
+  assert.deepEqual(now.cta, { target: 'enrol', label: 'Yes, I want the scholarship' });
+  assert.equal(now.infoUrl, 'https://www.melsoftacademy.com/scholarship');
+  assert.equal(now.name, '60% scholarship, closes 25 January 2027');
+  assert.doesNotMatch(now.waBody || '', /link/);
+  assert.equal(now.subject, '{{first_name}}, our 60% scholarship is open', 'the team’s edit stays');
+  assert.equal(now.status, 'approved');
+  assert.equal(now.approvedBy, 'Thabile');
+  // Once up to date, nothing more happens.
+  const at = now.updatedAt;
+  m.os.seedOffers('default', NOW + 120_000, [{ ...m.os.SCHOLARSHIP, key: 'scholarship-v1' }]);
+  assert.equal(m.lib.getMessage(v1.id)!.updatedAt, at);
+}));
