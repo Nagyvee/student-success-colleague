@@ -104,6 +104,8 @@ export interface NurtureMessage {
   resourceIds: string[];
   /** A voucher this message gives: each lead gets their own code (made by code, not AI). */
   voucherOfferId?: string;
+  /** A page about the offer (the scholarship page): the agents share it only when someone asks for one. */
+  infoUrl?: string;
   /** Can go again with a different guide or video each time (the 'something useful' message). */
   repeatable?: boolean;
   status: 'draft' | 'approved' | 'archived';

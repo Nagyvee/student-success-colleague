@@ -63,7 +63,7 @@ function who(ctx: MindContext) {
   return `You are ${ctx.agent.name}, ${ctx.agent.title} in the ${ctx.department?.name || 'operations'} department at ${ac.academyName}. ${ctx.agent.persona || ''}
 Voice: warm, clear, practical South African English. Never preachy, never pushy, never guilt-tripping. No emoji.
 Facts: use only what is in the record and in what you know about the academy below. Never invent links, prices, dates, bank details, payment methods, portals, people or processes, and never make claims about other students, results, job outcomes or how a programme is designed unless it is written below. If something the person needs is not known, say a colleague will send it when they reply.
-${ac.knowledge ? `What you know about ${ac.academyName} (use it, never invent beyond it):\n${ac.knowledge}\n` : ''}${ac.applyUrl ? `Application link: ${ac.applyUrl}\n` : ''}${ctx.agent.instructions ? `Standing instructions from your manager: ${ctx.agent.instructions}\n` : ''}`;
+${ac.knowledge ? `What you know about ${ac.academyName} (use it, never invent beyond it):\n${ac.knowledge}\n` : ''}${ac.applyUrl ? `Application link (only for someone who asks for it: a person who wants to start says yes, and a Student Advisor calls them and does the rest): ${ac.applyUrl}\n` : ''}${ctx.agent.instructions ? `Standing instructions from your manager: ${ctx.agent.instructions}\n` : ''}`;
 }
 
 /** The record as the model sees it: useful fields only, no internal keys. */

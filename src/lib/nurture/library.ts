@@ -124,6 +124,7 @@ export function saveMessage(input: Partial<NurtureMessage> & { name: string; sub
     funding: Array.isArray(input.funding) ? input.funding : prev?.funding,
     repeatable: typeof input.repeatable === 'boolean' ? input.repeatable : prev?.repeatable,
     voucherOfferId: typeof input.voucherOfferId === 'string' ? (input.voucherOfferId || undefined) : prev?.voucherOfferId,
+    infoUrl: typeof input.infoUrl === 'string' ? (/^https:\/\/\S+$/.test(input.infoUrl.trim()) ? input.infoUrl.trim().slice(0, 300) : undefined) : prev?.infoUrl,
     expiresAt: input.expiresAt === null ? null : typeof input.expiresAt === 'number' && input.expiresAt > 0 ? input.expiresAt : prev?.expiresAt ?? null,
   };
   const contentChanged = !prev || prev.subject !== base.subject || prev.body !== base.body || (prev.waBody || '') !== (base.waBody || '') || JSON.stringify(prev.cta) !== JSON.stringify(base.cta) || prev.channel !== base.channel || (typeof input.voucherOfferId === 'string' && (input.voucherOfferId || undefined) !== prev.voucherOfferId);
@@ -715,7 +716,7 @@ export function liveOffersText(now = Date.now()): string {
   const ended = `Today is ${today}. Any other offer, discount or voucher you may know of whose end date has passed is over: never offer it.`;
   if (!offers.length) return ended;
   const generic = { first_name: 'there', programme: 'the programme', academy: getAcademyContext().academyName, sender: '' };
-  return `Current offers (use only these, exactly as written, with their conditions, and say when they end):\n${offers.map((m) => `- ${mergeText(m.subject, generic)}: ${mergeText(m.body, generic).replace(/^Hi there,\s*/i, '').replace(/\s+/g, ' ').slice(0, 900)}${m.expiresAt ? ` (ends ${new Date(m.expiresAt).toLocaleDateString('en-ZA', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Johannesburg' })})` : ''}${m.cta.target === 'url' && m.cta.url ? ` Link: ${m.cta.url}` : ''}`).join('\n')}\n${ended}\nAn offer someone applies for and the team confirms (a scholarship): say they can apply for it, never that they have it or were awarded it.`;
+  return `Current offers (use only these, exactly as written, with their conditions, and say when they end):\n${offers.map((m) => `- ${mergeText(m.subject, generic)}: ${mergeText(m.body, generic).replace(/^Hi there,\s*/i, '').replace(/\s+/g, ' ').slice(0, 900)}${m.expiresAt ? ` (ends ${new Date(m.expiresAt).toLocaleDateString('en-ZA', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Johannesburg' })})` : ''}${m.infoUrl ? ` (a page about it, only for someone who asks for one: ${m.infoUrl})` : ''}`).join('\n')}\n${ended}\nAn offer someone applies for and the team confirms (a scholarship): say they can apply for it, never that they have it or were awarded it.\nNobody needs to go to the website for an offer: they say yes (in a reply, or with the button in our email) and a Student Advisor calls them and sets everything up. Never send them to the website to apply; give a link only when they ask for one.`;
 }
 
 /** The conversation so far, for an agent about to reply. */

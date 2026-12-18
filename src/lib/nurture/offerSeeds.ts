@@ -7,7 +7,10 @@ import type { NurtureMessage } from './types';
 
 /* The academy's current offers, from its own pages, put in Thuso's message
  * library as drafts. A person reads one and approves it (Lead Nurturing →
- * Messages); from then on:
+ * Messages). Nobody is sent to the website: the button is Thuso's own
+ * "yes" (like every offer), so a lead who taps it, or replies yes, is
+ * qualified, the team hears in Discord, and the dialer gives them to someone,
+ * as always. From the approval on:
  *   - the reply agents know it ("Current offers", library.ts liveOffersText),
  *     and say it as written, with when it ends;
  *   - the journey's offer step emails it to leads who reach that step;
@@ -17,7 +20,7 @@ import type { NurtureMessage } from './types';
 
 const log: typeof storeLog = (actor, level, text, extra = {}) => storeLog(actor, level, text, { dept: 'admissions', ...extra });
 
-type Seed = Pick<NurtureMessage, 'name' | 'subject' | 'body' | 'waBody' | 'stage' | 'audience' | 'programme' | 'channel' | 'cta' | 'expiresAt'> & { key: string; academy: RegExp };
+type Seed = Pick<NurtureMessage, 'name' | 'subject' | 'body' | 'waBody' | 'stage' | 'audience' | 'programme' | 'channel' | 'cta' | 'expiresAt' | 'infoUrl'> & { key: string; academy: RegExp };
 
 /** 25 January 2027, 23:59 in South Africa: applications close (melsoftacademy.com/scholarship). */
 export const SCHOLARSHIP_ENDS = Date.parse('2027-01-25T23:59:00+02:00');
@@ -26,7 +29,7 @@ export const SCHOLARSHIP_ENDS = Date.parse('2027-01-25T23:59:00+02:00');
 export const SCHOLARSHIP: Seed = {
   key: 'scholarship-2027-01',
   academy: /melsoft/i,
-  name: '60% scholarship (apply by 25 January 2027)',
+  name: '60% scholarship, closes 25 January 2027',
   subject: '{{first_name}}, 60% off an accredited tech qualification',
   body: [
     'Hi {{first_name}},',
@@ -34,13 +37,16 @@ export const SCHOLARSHIP: Seed = {
     'It covers Software Developer, AI Software Developer, Data Science Practitioner and Cybersecurity Analyst (NQF Level 5), and Cybersecurity Practitioner (NQF Level 6, for those who already have the Cybersecurity Analyst qualification or equivalent). Each runs 12 to 18 months, 100% online, with live classes and a guaranteed internship when you complete (T&Cs apply).',
     'You need a completed matric and a short motivation, which our admissions team reads. Applications close on 25 January 2027, the day classes start.',
   ].join('\n\n'),
-  waBody: 'Hi {{first_name}}, our 60% scholarship is open: an accredited tech qualification for R 29 999 instead of R 74 999, paid once upfront after your scholarship is confirmed. You need a completed matric. 12 to 18 months, 100% online. Applications close on 25 January 2027. Shall I send you the link to apply?',
+  waBody: 'Hi {{first_name}}, our 60% scholarship is open: an accredited tech qualification for R 29 999 instead of R 74 999, paid once upfront after your scholarship is confirmed. You need a completed matric. 12 to 18 months, 100% online. Applications close on 25 January 2027.',
   stage: 'offer',
   audience: 'everyone',
   programme: '',
   channel: 'email',
-  cta: { target: 'url', label: 'Apply for the scholarship', url: 'https://www.melsoftacademy.com/apply?scholarship=1' },
+  // Thuso's own yes: qualified, Discord, the dialer. Under it the email says "Or simply reply yes".
+  cta: { target: 'enrol', label: 'Yes, I want the scholarship' },
   expiresAt: SCHOLARSHIP_ENDS,
+  // For the agents, only when someone asks for a page about it.
+  infoUrl: 'https://www.melsoftacademy.com/scholarship',
 };
 
 export const OFFER_SEEDS: Seed[] = [SCHOLARSHIP];
