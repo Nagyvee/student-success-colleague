@@ -121,7 +121,12 @@ export async function slideAudio(tenantId: string, quizId: string, slide: number
   const text = speakable(rawText);
   if (!p || !text) return null;
   const file = cachePath(tenantId, quizId, slide, text, p);
-  try { return await fs.promises.readFile(file); } catch { /* not cached yet */ }
+  try {
+    const buf = await fs.promises.readFile(file);
+    // Played: kept by the hourly tidy-up (housekeeping.ts removes audio nobody played in 30 days). Once a day at most.
+    fs.promises.stat(file).then((st) => (Date.now() - st.mtimeMs > 86_400_000 ? fs.promises.utimes(file, new Date(), new Date()) : undefined)).catch(() => {});
+    return buf;
+  } catch { /* not cached yet */ }
   const pending = inflight.get(file);
   if (pending) return pending;
   const job = (async () => {

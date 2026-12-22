@@ -11,13 +11,15 @@ import { currentTenantId } from '@/lib/auth/tenantContext';
  * alerts read it from here, so a thing that stopped is never just a low
  * number. */
 
-export type ProblemKey = 'whatsapp' | 'whatsapp_connect' | 'whatsapp_answer' | 'email' | 'mailbox' | 'leads' | 'leads_tabs' | 'ai' | 'voice_notes' | 'voice';
+export type ProblemKey = 'disk' | 'whatsapp' | 'whatsapp_connect' | 'whatsapp_answer' | 'email' | 'mailbox' | 'leads' | 'leads_tabs' | 'ai' | 'voice_notes' | 'voice';
 
 interface Kind { what: string; was: string; fix: string; critical: boolean; graceMs: number }
 const MIN = 60_000;
 
 /** What each one is called, what to do about it, and how long it may last before it counts. Most important first. */
 export const KINDS: Record<ProblemKey, Kind> = {
+  // First: when the disk is full, everything else fails with it (21 December 2026).
+  disk: { what: 'The server is almost out of disk space', was: 'The server was almost out of disk space', fix: 'Thuso already removed its own old files. On the server, run deploy\\windows\\free-space.ps1 -Apply (it removes only what is safe) and send the list it prints of the biggest folders.', critical: true, graceMs: 0 },
   whatsapp: { what: 'WhatsApp follow-ups are not going out', was: 'WhatsApp follow-ups stopped', fix: 'In ManyChat, check the subscription and billing, and Settings → WhatsApp. Then press "Check ManyChat" in Thuso (Channels & API).', critical: true, graceMs: 30 * MIN },
   whatsapp_answer: { what: 'WhatsApp answers are not reaching leads who wrote', was: 'WhatsApp answers did not reach leads', fix: 'Answer them in ManyChat, and check its subscription and Settings → WhatsApp.', critical: true, graceMs: 30 * MIN },
   whatsapp_connect: { what: 'Thuso cannot use the ManyChat account', was: 'Thuso could not use ManyChat', fix: 'In ManyChat, check the subscription and billing, and that the API key is still the one in Thuso.', critical: true, graceMs: 45 * MIN },

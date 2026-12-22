@@ -46,7 +46,7 @@ const SWEEP_GOAL = 'Weekly sweep: check every cohort and get every learner who i
 const SWEEP_DAY = 1;      // Monday
 const SWEEP_HOUR = 7;     // 07:00, server time (SAST)
 
-type Hub = { queue: Job[]; nextSweep: number; lastSweep: number | null; reading: boolean; lastRead: number; nextReport: number; lastFollowUp?: number; lastMoodleSync?: number; syncingMoodle?: boolean; lastSourcePoll?: number; lastScheduleCheck?: number; lastCampaignPump?: number; lastMailCheck?: number; lastVideoCheck?: number; booted?: boolean; repairedScores?: boolean; lastDialerSync?: number; lastWhatsApp?: number; lastWaWatch?: number; lastWaReplies?: number; lastOutbound?: number; lastVoucherReminders?: number };
+type Hub = { queue: Job[]; nextSweep: number; lastSweep: number | null; reading: boolean; lastRead: number; nextReport: number; lastFollowUp?: number; lastMoodleSync?: number; syncingMoodle?: boolean; lastSourcePoll?: number; lastScheduleCheck?: number; lastCampaignPump?: number; lastMailCheck?: number; lastVideoCheck?: number; booted?: boolean; repairedScores?: boolean; lastDialerSync?: number; lastWhatsApp?: number; lastWaWatch?: number; lastWaReplies?: number; lastOutbound?: number; lastVoucherReminders?: number; lastHousekeeping?: number };
 const g = globalThis as unknown as { __ssAutoMap?: Map<string, Hub>; __ssTimer?: ReturnType<typeof setInterval> | null; __thusoBoot?: Promise<void> };
 
 function hub(tenantId = currentTenantId()): Hub {
@@ -347,6 +347,11 @@ function tick() {
     if (!h.lastVideoCheck || Date.now() - h.lastVideoCheck >= 3_600_000) {
       h.lastVideoCheck = Date.now();
       void import('@/lib/nurture/video').then((v) => v.refreshExpiredVideos()).catch(() => { /* next hour */ });
+    }
+    // The server's disk: Thuso's own old files go, and the team hears before it is full (once for the server).
+    if (tid === DEFAULT_TENANT_ID && (!h.lastHousekeeping || Date.now() - h.lastHousekeeping >= 3_600_000)) {
+      h.lastHousekeeping = Date.now();
+      void import('./housekeeping').then((x) => x.housekeeping()).catch(() => { /* next hour */ });
     }
     if (!h.lastMailCheck || Date.now() - h.lastMailCheck >= 60_000) {
       h.lastMailCheck = Date.now();

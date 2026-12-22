@@ -105,6 +105,10 @@ try {
   $active = if (Test-Path $distFile) { (Get-Content $distFile -Raw).Trim() } else { '.next' }
   $target = if ($active -eq '.next-a') { '.next-b' } else { '.next-a' }
 
+  # A build needs about 2 GB. On a nearly full disk it would fail half-way, so it does not start.
+  $free = (Get-PSDrive ((Split-Path $AppDir -Qualifier).TrimEnd(':'))).Free
+  if ($free -lt 3GB) { throw ("Only {0:N1} GB free on the disk: not building. Run deploy\windows\free-space.ps1 -Apply, then it goes at the next check." -f ($free / 1GB)) }
+
   if ($depsChanged) {
     Say 'The packages changed: Thuso stops for the install (a minute or two).'
     Stop-ScheduledTask -TaskName 'Thuso' -ErrorAction SilentlyContinue
@@ -114,6 +118,8 @@ try {
       Start-ScheduledTask -TaskName 'Thuso' -ErrorAction SilentlyContinue
       throw 'npm ci failed (see this log). Thuso was restarted on its previous build; if it does not come up, run: npm ci; npm run build.'
     }
+    # The download cache keeps every version ever installed: what is no longer needed goes.
+    Run $Node @($npmCli, 'cache', 'verify') | Out-Null
   }
 
   Say "Building into $target while $active keeps serving..."

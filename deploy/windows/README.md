@@ -35,7 +35,7 @@ registers three tasks that run with nobody logged in (if only that step failed, 
 | Task | What it does |
 |---|---|
 | **Thuso** | Starts the app at boot on port 3200 and restarts it if it stops (`run-thuso.ps1`). Logs: `logs\thuso-<date>.log`. |
-| **Thuso Backup** | Zips `.data` every night at 02:00 into `backups\`, keeping 14 copies (`backup.ps1`). |
+| **Thuso Backup** | Zips `.data` (not the video audio in `.data\media`, which Thuso makes again) every night at 02:00 into `backups\`, keeping 7 copies; skips a night when the disk has less than 5 GB free (`backup.ps1`). |
 | **Thuso HTTPS** | Caddy serves `https://<your domain>` with a free, auto-renewing certificate and passes traffic to the app. |
 
 ### If the VPS already serves another site (e.g. the dialer)
@@ -90,6 +90,22 @@ cd C:\thuso
 ```
 
 It backs up `.data`, pulls, installs, builds and restarts.
+
+## When the disk is full
+
+Thuso removes its own old files every hour (video audio nobody played in 30 days,
+its logs after 14 days, backups beyond 7) and, below 5 GB free, says so in red in
+the daily report. To free space by hand, in PowerShell as Administrator in the app
+folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\windows\free-space.ps1          # shows what it would remove
+powershell -ExecutionPolicy Bypass -File deploy\windows\free-space.ps1 -Apply   # removes it, then lists the biggest folders
+```
+
+It removes only what is safe (old backups, old logs, old audio, build and npm
+caches, temporary files, Windows Update downloads, the Recycle Bin), never the
+data, the live build or other programs.
 
 ## Settings that live on the VPS
 
