@@ -1,5 +1,5 @@
-import fs from 'node:fs';
 import path from 'node:path';
+import { jsonOr, readJsonFile, writeFileSafe } from './safeFile';
 import type {
   FlowEdge,
   FlowNode,
@@ -125,11 +125,9 @@ function load(tenantId = currentTenantId()): Store {
   const m = storeMap();
   if (!m.has(tenantId)) {
     const file = fileFor(tenantId);
-    let list: WorkflowDef[] = [];
-    try {
-      const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as WorkflowDef[];
-      if (Array.isArray(raw) && raw.length) list = raw;
-    } catch { /* seed defaults below */ }
+    // One that cannot be read is moved aside, so the database's copy is taken (hydrateWorkflowsFromDb).
+    const raw = jsonOr<WorkflowDef[] | null>(readJsonFile(file), null);
+    let list: WorkflowDef[] = Array.isArray(raw) && raw.length ? raw : [];
     if (!list.length) list = DEFAULT_WORKFLOWS.map((w) => withGraph({ ...w, followUpCadence: { ...w.followUpCadence } }));
     else list = list.map((w) => withGraph(w));
     m.set(tenantId, { list, loaded: true });
@@ -140,13 +138,13 @@ function load(tenantId = currentTenantId()): Store {
 function save(tenantId = currentTenantId()) {
   const file = fileFor(tenantId);
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(load(tenantId).list, null, 2), 'utf8');
-  } catch { /* read-only disk: keep in memory */ }
+    writeFileSafe(file, JSON.stringify(load(tenantId).list, null, 2));
+  } catch { /* disk full or read-only: kept in memory, the last good copy stays */ }
   void syncWorkflowsToDb(load(tenantId).list, tenantId).then((ok) => { if (ok) markSynced('workflows', tenantId); });
 }
 
 export async function hydrateWorkflowsFromDb(tenantId = currentTenantId()) {
+  load(tenantId); // read first: a damaged file is moved aside before its time is compared
   const rows = await loadWorkflowsFromDb(tenantId);
   // Jobs changed here while the database was unreachable win over its older copy.
   if (rows && rows.length && !localWins(fileTime(fileFor(tenantId)), confirmedAt('workflows', tenantId), null)) {

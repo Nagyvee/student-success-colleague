@@ -9,7 +9,7 @@ import { log as storeLog } from '@/lib/engine/store';
 import { accountTrouble, manychat, samePhoneKey } from '@/lib/messaging/manychat';
 import { noteFine, noteProblem } from '@/lib/engine/problems';
 import { discordWebhook, postDiscordNote } from './qualify';
-import { STOP_TAG, optOutWords } from './waTags';
+import { LEAD_TAG, STOP_TAG, isStopTag, optOutWords, tagList } from './waTags';
 import { mediaIn, readMedia, spokenWords } from './waMedia';
 
 /* What Thuso's leads type on WhatsApp.
@@ -60,7 +60,8 @@ export function lastWhatsAppReply(tenantId = currentTenantId()): number {
 }
 
 export function receive(m: Incoming, tenantId = currentTenantId(), now = Date.now()): boolean {
-  seen.set({ lastAt: now }, tenantId);
+  // A message picked up late (catchUpWhatsApp) carries its own time, which never moves this back.
+  seen.set({ lastAt: Math.max(seen.get(tenantId).lastAt || 0, now) }, tenantId);
   const all = inbox.get(tenantId);
   const text = m.text || NOT_TEXT;
   const chat = all[m.id];
@@ -152,6 +153,70 @@ export async function pumpWaReplies(tenantId = currentTenantId(), now = Date.now
     busy.delete(tenantId);
   }
   return answered;
+}
+
+/* WhatsApps that never reached Thuso.
+ *
+ * ManyChat passes each message on once. While the server was down, full or
+ * starting, it got no answer and gave up, and nobody was answered. So after a
+ * start (or a pause in the ticks), each of Thuso's WhatsApp contacts is looked
+ * up in ManyChat: when they last wrote, and what. A message from after Thuso
+ * went quiet, still within WhatsApp's 24 hours, that Thuso does not have, is
+ * taken in as if it had just arrived (with the time they wrote it) and is
+ * answered the usual way. Only Thuso's own chats: tagged thuso_lead, not with
+ * another bot or a person, not stopped. ManyChat keeps only the last message:
+ * that is the one answered. */
+
+const catching = new Set<string>();
+const at = (v: string | null | undefined) => { const t = Date.parse(v || ''); return Number.isFinite(t) ? t : 0; };
+
+export async function catchUpWhatsApp(since: number, tenantId = currentTenantId(), now = Date.now(), o: { max?: number; spacingMs?: number } = {}): Promise<{ asked: number; picked: string[] }> {
+  const done = { asked: 0, picked: [] as string[] };
+  const ti = getTenantIntegrations(tenantId);
+  const key = (ti.manychatApiKey || '').trim();
+  if (!key || catching.has(tenantId)) return done;
+  catching.add(tenantId);
+  try {
+    const from = Math.max(since - 60_000, now - WINDOW_MS);
+    const leaveOut = tagList(ti.whatsappFollowups?.leaveOutTags);
+    const seenIds = new Set<string>();
+    const contacts = listRecords(LEADS_SOURCE_ID)
+      .filter((r) => /^\d{3,25}$/.test(r.fields.manychat_id || '') && r.fields.preview !== 'yes' && r.fields.whatsapp_stopped !== 'yes' && r.fields.opted_out !== 'yes')
+      .sort((a, b) => Math.max(at(b.fields.whatsapp_last_at), b.updatedAt || 0) - Math.max(at(a.fields.whatsapp_last_at), a.updatedAt || 0))
+      .filter((r) => !seenIds.has(r.fields.manychat_id) && seenIds.add(r.fields.manychat_id))
+      .slice(0, o.max ?? 400);
+    const mc = manychat(key, 8000);
+    for (const rec of contacts) {
+      const id = rec.fields.manychat_id;
+      const r = await mc.info(id);
+      done.asked++;
+      if (!r.ok) {
+        // ManyChat itself is not answering: tried again after the next pause or start.
+        if (r.status === 0 || r.status === 401 || r.status === 403 || r.status === 429 || r.status >= 500 || accountTrouble(r.error)) break;
+        continue;
+      }
+      const c = r.data;
+      const tags = (c?.tags || []).map((t) => (t?.name || '').trim().toLowerCase());
+      if (!c || !tags.includes(LEAD_TAG) || tags.some(isStopTag) || tags.some((t) => leaveOut.includes(t))) continue;
+      const wrote = at(c.last_interaction);
+      const text = String(c.last_input_text || '').trim().slice(0, 1500);
+      if (!text || wrote <= from || wrote > now) continue;
+      // Already had: answered, or waiting to be.
+      if ((rec.fields.whatsapp_last_text || '').trim().endsWith(text)) continue;
+      if (inbox.get(tenantId)[id]?.texts.includes(text)) continue;
+      receive({ id, phone: String(c.whatsapp_phone || c.phone || rec.phone || ''), name: rec.name, text }, tenantId, wrote);
+      done.picked.push(rec.name);
+      if (o.spacingMs !== 0) await new Promise((res) => setTimeout(res, o.spacingMs ?? 120));
+    }
+    if (done.picked.length) {
+      const n = done.picked.length;
+      log('system', 'info', `${n} WhatsApp message${n === 1 ? '' : 's'} sent while Thuso could not be reached ${n === 1 ? 'was' : 'were'} picked up and answered: ${done.picked.join(', ')}.`);
+      await postDiscordNote(discordWebhook(tenantId), `💬 **WhatsApp after the break:** ${n} ${n === 1 ? 'person' : 'people'} wrote while Thuso could not be reached. Thuso has picked up their last message and is answering now.`);
+    }
+  } finally {
+    catching.delete(tenantId);
+  }
+  return done;
 }
 
 /** Voice notes, pictures and files ManyChat passed as a link: what they said or showed, in place of the link.

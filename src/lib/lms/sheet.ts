@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { sendingPaused } from '@/lib/email/pause';
 import path from 'node:path';
+import { writeFileSafe } from '@/lib/engine/safeFile';
 import { sandboxAdapter } from './lmsAdapter';
 import { MODULES, SEED } from './sandboxData';
 import { DEFAULT_TENANT_ID, currentTenantId } from '@/lib/auth/tenantContext';
@@ -80,7 +81,7 @@ export function setSheetUrl(url: string | null, tenantId = currentTenantId()) {
   if (url && !csv) throw new Error('That is not a Google Sheets link.');
   h.url = url ? url.trim() : null; h.csv = csv; h.last = null; h.rows = 0; h.lastError = null;
   const file = configFile(tenantId);
-  try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ url: h.url })); } catch { /* read-only disk: keep it in memory */ }
+  try { writeFileSafe(file, JSON.stringify({ url: h.url })); } catch { /* read-only disk: keep it in memory */ }
 }
 
 export async function testSheetConnection(url: string): Promise<{ ok: true; rows: number; columns: string[] } | { ok: false; error: string }> {

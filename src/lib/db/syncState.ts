@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { writeFileSafe } from '@/lib/engine/safeFile';
 
 /* Which copy to load on start: the .data files on this machine, or the database?
  *
@@ -38,10 +39,7 @@ function marks(): Marks {
 export function markSynced(store: string, tenantId: string, at = Date.now()) {
   const m = marks();
   (m[tenantId] ||= {})[store] = at;
-  try {
-    fs.mkdirSync(path.dirname(FILE()), { recursive: true });
-    fs.writeFileSync(FILE(), JSON.stringify(m), 'utf8');
-  } catch { /* read-only disk */ }
+  try { writeFileSafe(FILE(), JSON.stringify(m)); } catch { /* disk full or read-only */ }
 }
 
 export function confirmedAt(store: string, tenantId: string): number | null {

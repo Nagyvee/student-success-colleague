@@ -7,6 +7,7 @@ import type {
 } from '@/lib/types';
 import { AGENTS, ROOMS } from '@/lib/office/layout';
 import { hasArchive, loadArchive, scheduleSave, clearArchive } from './persist';
+import { writeFileSafe } from './safeFile';
 import { preferDb } from '@/lib/db/syncState';
 import { officeClearedDoc } from './officeCleared';
 import { dbConfigured, loadWorldFromDb, syncWorldToDb } from '@/lib/db/postgres';
@@ -43,7 +44,7 @@ export function setPublicUrl(url: string | null, tenantId = currentTenantId()) {
   if (!g.__ssPublic) g.__ssPublic = new Map();
   g.__ssPublic.set(tenantId, clean);
   const file = configFile(tenantId);
-  try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ publicUrl: clean })); } catch { /* keep in memory */ }
+  try { writeFileSafe(file, JSON.stringify({ publicUrl: clean })); } catch { /* keep in memory */ }
   mutate((s) => { s.caps = capabilities(tenantId); });
 }
 
@@ -144,8 +145,10 @@ export function freshWorld(keepArchive = true, tenantId = currentTenantId()): Wo
 export function hub(tenantId = currentTenantId()): Hub {
   if (!g.__czHubs) g.__czHubs = new Map();
   if (!g.__czHubs.has(tenantId)) {
+    // Loaded first: a copy that cannot be read is moved aside there, so it does not count as one (the database's is used).
+    const state = freshWorld(true, tenantId);
     const hadArchive = hasArchive(tenantId);
-    g.__czHubs.set(tenantId, { state: freshWorld(true, tenantId), listeners: new Set(), scheduled: false, hadArchive });
+    g.__czHubs.set(tenantId, { state, listeners: new Set(), scheduled: false, hadArchive });
   }
   const h = g.__czHubs.get(tenantId)!;
   upgrade(h.state);

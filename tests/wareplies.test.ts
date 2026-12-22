@@ -16,6 +16,9 @@ process.env.SENDING_PAUSED = 'false';
 const texts: { id: number; text: string }[] = [];
 const tags: { id: number; tag: string }[] = [];
 const discord: string[] = [];
+/** ManyChat's contacts, as getInfo gives them (the catch-up after a break), and who was asked about. */
+const contacts: Record<string, { id: string; whatsapp_phone?: string; last_interaction?: string; last_input_text?: string; tags?: { name: string }[] }> = {};
+const asked: string[] = [];
 const realFetch = globalThis.fetch;
 
 type M = {
@@ -40,6 +43,11 @@ before(async () => {
       texts.push({ id: b.subscriber_id, text: b.data.content.messages[0].text });
     }
     if (u.pathname === '/fb/subscriber/addTagByName') { const b = JSON.parse(String(init?.body)); tags.push({ id: b.subscriber_id, tag: b.tag_name }); }
+    if (u.pathname === '/fb/subscriber/getInfo') {
+      const id = u.searchParams.get('subscriber_id') || '';
+      asked.push(id);
+      if (contacts[id]) return new Response(JSON.stringify({ status: 'success', data: contacts[id] }), { status: 200 });
+    }
     return new Response(JSON.stringify({ status: 'success', data: {} }), { status: 200 });
   }) as typeof fetch;
   m = {
@@ -182,6 +190,48 @@ test('the answer goes only within WhatsApp\'s 24 hours, and not at all while sen
   assert.equal(texts.length, before);
   assert.equal((await m.wr.answerWhatsApp('1001', now, 'Hi')).ok, true);
   assert.equal(texts.length, before + 1);
+}));
+
+test('after a break: what Thuso\'s leads wrote while it could not be reached is picked up and answered, once; nobody else\'s chat', () => T(async () => {
+  const now = Date.now();
+  const iso = (msAgo: number) => new Date(now - msAgo).toISOString();
+  const ours = [{ name: 'thuso_lead' }];
+  const downAt = now - 5 * 3_600_000; // the server went quiet five hours ago
+  add('c1@x', '+27820000031', { manychat_id: '3001' }); // wrote while it was down: picked up
+  contacts['3001'] = { id: '3001', whatsapp_phone: '+27820000031', last_interaction: iso(2 * 3_600_000), last_input_text: 'Is the scholarship still open?', tags: ours };
+  add('c2@x', '+27820000032', { manychat_id: '3002', whatsapp_last_text: 'Hi\nWhen does it start?' }); // already answered
+  contacts['3002'] = { id: '3002', last_interaction: iso(3_600_000), last_input_text: 'When does it start?', tags: ours };
+  add('c3@x', '+27820000033', { manychat_id: '3003' }); // wrote before Thuso went quiet: it had that one
+  contacts['3003'] = { id: '3003', last_interaction: iso(6 * 3_600_000), last_input_text: 'Thanks', tags: ours };
+  add('c4@x', '+27820000034', { manychat_id: '3004' }); // with another bot, or a person
+  contacts['3004'] = { id: '3004', last_interaction: iso(3_600_000), last_input_text: 'Can I speak to someone?', tags: [...ours, { name: 'ai-human-handoff' }] };
+  add('c5@x', '+27820000035', { manychat_id: '3005' }); // not Thuso's chat
+  contacts['3005'] = { id: '3005', last_interaction: iso(3_600_000), last_input_text: 'Hello Abigail', tags: [] };
+  add('c6@x', '+27820000036', { manychat_id: '3006', whatsapp_stopped: 'yes' }); // asked to stop: not even asked about
+  contacts['3006'] = { id: '3006', last_interaction: iso(3_600_000), last_input_text: 'hello', tags: ours };
+
+  const before = texts.length; const notes = discord.length;
+  const r = await m.wr.catchUpWhatsApp(downAt, 'default', now, { spacingMs: 0 });
+  assert.deepEqual(r.picked, ['Thandi Mokoena']);
+  assert.ok(!asked.includes('3006'), 'someone who said stop is not looked up');
+  assert.equal(discord.length, notes + 1);
+  assert.match(discord.at(-1)!, /^💬 \*\*WhatsApp after the break:\*\* 1 person wrote while Thuso could not be reached/);
+  assert.doesNotMatch(discord.at(-1)!, /Thandi/, 'numbers only in Discord');
+
+  // Answered the usual way, in their chat, within the 24 hours from when they wrote.
+  assert.equal(await m.wr.pumpWaReplies('default', now + 1000), 1);
+  await until(() => texts.length > before);
+  assert.deepEqual(texts.slice(before).map((x) => x.id), [3001]);
+  const run = m.runs.listAgentRuns({ limit: 100 }).find((x) => x.record.key === 'c1@x')!;
+  assert.equal(run.vars.last_reply, 'Is the scholarship still open?');
+
+  // Looked up again (another restart): nothing new, nothing twice.
+  const again = await m.wr.catchUpWhatsApp(downAt, 'default', now + 2000, { spacingMs: 0 });
+  assert.deepEqual(again.picked, []);
+  // More than WhatsApp's 24 hours ago: too late for a typed answer, so not picked up.
+  contacts['3003'].last_interaction = iso(25 * 3_600_000);
+  contacts['3003'].last_input_text = 'Hello?';
+  assert.deepEqual((await m.wr.catchUpWhatsApp(0, 'default', now + 3000, { spacingMs: 0 })).picked, []);
 }));
 
 test('a reply without an email only touches that lead\'s own runs', () => T(() => {

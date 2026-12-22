@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { WorldState } from '@/lib/types';
 import { syncWorldToDb } from '@/lib/db/postgres';
 import { DEFAULT_TENANT_ID, currentTenantId } from '@/lib/auth/tenantContext';
+import { readJsonFile, writeFileSafe } from './safeFile';
 
 /* Per-tenant archive across restarts (.data/world.json or .data/tenants/<id>/world.json)
  * mirrored asynchronously to PostgreSQL when DATABASE_URL is set. */
@@ -22,16 +23,11 @@ export function hasArchive(tenantId = currentTenantId()): boolean {
 
 export type Archive = Pick<WorldState, 'deliverables' | 'inbox' | 'learners' | 'metrics' | 'tasks' | 'feed' | 'pendingOutreach'>;
 
+/** The saved copy. One that cannot be read is moved aside (safeFile.ts), so hasArchive() is false and the database's copy is merged in. */
 export function loadArchive(tenantId = currentTenantId()): Partial<Archive> | null {
-  try {
-    const file = fileFor(tenantId);
-    if (!fs.existsSync(file)) return null;
-    const raw = fs.readFileSync(file, 'utf8');
-    const data = JSON.parse(raw) as Partial<Archive>;
-    return data && typeof data === 'object' ? data : null;
-  } catch {
-    return null;
-  }
+  const r = readJsonFile<Partial<Archive>>(fileFor(tenantId));
+  const data = 'value' in r ? r.value : null;
+  return data && typeof data === 'object' ? data : null;
 }
 
 const timers = new Map<string, NodeJS.Timeout>();
@@ -50,9 +46,7 @@ export function scheduleSave(get: () => WorldState, tenantId = currentTenantId()
         feed: s.feed.slice(-80),
         pendingOutreach: s.pendingOutreach || [],
       };
-      const file = fileFor(tenantId);
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, JSON.stringify(archive), 'utf8');
+      writeFileSafe(fileFor(tenantId), JSON.stringify(archive));
       void syncWorldToDb(archive, tenantId);
     } catch {
       /* no disk, no memory: the demo still runs */

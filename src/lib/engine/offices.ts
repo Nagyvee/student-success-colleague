@@ -1,5 +1,5 @@
-import fs from 'node:fs';
 import path from 'node:path';
+import { jsonOr, readJsonFile, writeFileSafe } from './safeFile';
 import type {
   AgentId,
   CustomAgentDef,
@@ -167,10 +167,8 @@ function fileFor(tenantId = currentTenantId()): string {
 function loadStore(tenantId = currentTenantId()): WorkspaceStore {
   const m = storeMap();
   if (!m.has(tenantId)) {
-    let parsed: Partial<WorkspaceStore> | null = null;
-    try {
-      parsed = JSON.parse(fs.readFileSync(fileFor(tenantId), 'utf8')) as Partial<WorkspaceStore>;
-    } catch { /* seed defaults below */ }
+    // One that cannot be read is moved aside, so the database's copy is taken (hydrateOfficesFromDb).
+    const parsed = jsonOr<Partial<WorkspaceStore> | null>(readJsonFile(fileFor(tenantId)), null);
     const offices = Array.isArray(parsed?.offices) && parsed.offices.length
       ? parsed.offices
       : DEFAULT_OFFICES.map((o) => ({ ...o }));
@@ -187,9 +185,8 @@ function persistStore(tenantId = currentTenantId()) {
   const st = loadStore(tenantId);
   const f = fileFor(tenantId);
   try {
-    fs.mkdirSync(path.dirname(f), { recursive: true });
-    fs.writeFileSync(f, JSON.stringify(st, null, 2), 'utf8');
-  } catch { /* ignore read-only fs */ }
+    writeFileSafe(f, JSON.stringify(st, null, 2));
+  } catch { /* disk full or read-only: the last good copy stays */ }
   void syncTenantWorkspaceConfig(
     { offices: st.offices, customAgents: st.customAgents, flowRuns: st.flowRuns.slice(0, 30), modelVersion: st.modelVersion },
     tenantId,

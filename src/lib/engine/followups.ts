@@ -1,6 +1,6 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import type { FollowUpCase } from '@/lib/types';
+import { jsonOr, readJsonFile, writeFileSafe } from './safeFile';
 import { getState, log, setLearner } from './store';
 import { draftFollowUp } from '@/lib/ai/agents';
 import { followUpEmail, sendMail } from '@/lib/email/send';
@@ -28,11 +28,9 @@ function store(tenantId = currentTenantId()): Store {
   const m = storeMap();
   if (!m.has(tenantId)) {
     const file = fileFor(tenantId);
-    let list: FollowUpCase[] = [];
-    try {
-      const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as FollowUpCase[];
-      if (Array.isArray(raw)) list = raw;
-    } catch { /* none saved yet */ }
+    // One that cannot be read is moved aside, so the database's copy is taken (hydrateFollowUpsFromDb).
+    const raw = jsonOr<FollowUpCase[] | null>(readJsonFile(file), null);
+    const list: FollowUpCase[] = Array.isArray(raw) ? raw : [];
     m.set(tenantId, { list, running: false });
   }
   return m.get(tenantId)!;
@@ -41,13 +39,13 @@ function store(tenantId = currentTenantId()): Store {
 function save(tenantId = currentTenantId()) {
   const file = fileFor(tenantId);
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(store(tenantId).list, null, 2), 'utf8');
-  } catch { /* keep in memory on read-only disk */ }
+    writeFileSafe(file, JSON.stringify(store(tenantId).list, null, 2));
+  } catch { /* disk full or read-only: kept in memory, the last good copy stays */ }
   void syncFollowUpsToDb(store(tenantId).list, tenantId).then((ok) => { if (ok) markSynced('followups', tenantId); });
 }
 
 export async function hydrateFollowUpsFromDb(tenantId = currentTenantId()) {
+  store(tenantId); // read first: a damaged file is moved aside before its time is compared
   const rows = await loadFollowUpsFromDb(tenantId);
   // Follow-ups changed here while the database was unreachable (e.g. one paused by hand) win over its older copy.
   if (rows && rows.length && !localWins(fileTime(fileFor(tenantId)), confirmedAt('followups', tenantId), null)) {

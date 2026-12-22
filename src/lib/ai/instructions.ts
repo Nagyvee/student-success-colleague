@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AgentId } from '@/lib/types';
+import { writeFileSafe } from '@/lib/engine/safeFile';
 
 /* What the manager has taught each agent.
  *
@@ -34,7 +35,7 @@ export function setInstructions(patch: Partial<Record<AgentId, string>>) {
     if (k in DEFAULT_INSTRUCTIONS && typeof v === 'string') next[k] = v.slice(0, 1200);
   }
   g.__ssTeach = next;
-  try { fs.mkdirSync(path.dirname(FILE), { recursive: true }); fs.writeFileSync(FILE, JSON.stringify(next, null, 2)); } catch { /* keep in memory */ }
+  try { writeFileSafe(FILE, JSON.stringify(next, null, 2)); } catch { /* keep in memory */ }
   return next;
 }
 

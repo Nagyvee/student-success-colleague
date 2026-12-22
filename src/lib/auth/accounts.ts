@@ -12,6 +12,7 @@ import {
   type StoredUserRow,
 } from '@/lib/db/postgres';
 import { DEFAULT_TENANT_ID, currentTenantId } from './tenantContext';
+import { readJsonFile, writeFileSafe } from '@/lib/engine/safeFile';
 
 /* Multi-tenant accounts, workspace profiles, team members & per-tenant configs.
  *
@@ -84,16 +85,18 @@ function store(): AuthStore {
     let tenants: StoredTenantRow[] = [];
     let users: StoredUserRow[] = [];
     // Before anything here can write it: a server with no accounts file takes them from the database.
-    const hadFile = fileTime(FILE) != null;
-    try {
-      const raw = JSON.parse(fs.readFileSync(FILE, 'utf8')) as { tenants?: StoredTenantRow[]; users?: StoredUserRow[] };
-      if (Array.isArray(raw.tenants)) tenants = raw.tenants;
-      if (Array.isArray(raw.users)) users = raw.users;
-    } catch { /* fresh start */ }
+    // One that cannot be read (cut short when the disk was full) is moved aside and counts as none.
+    const r = readJsonFile<{ tenants?: StoredTenantRow[]; users?: StoredUserRow[] }>(FILE);
+    const hadFile = 'value' in r;
+    const raw = 'value' in r && r.value && typeof r.value === 'object' ? r.value : {};
+    if (Array.isArray(raw.tenants)) tenants = raw.tenants;
+    if (Array.isArray(raw.users)) users = raw.users;
+    if ('broken' in r) console.warn(`[thuso] auth.json could not be read (kept as ${r.broken}); the accounts are loaded from the database.`);
     if (!tenants.some((t) => t.id === DEFAULT_TENANT_ID)) tenants.unshift(defaultTenant());
     const rotated = rotateDemoSecrets(tenants);
     g.__thusoAuth = { tenants, users, hydrated: false, hadFile };
-    for (const t of rotated) saveAuth(t);
+    // With no file of its own, the database's workspaces are not overwritten before they are read (hydrateAuthFromDb).
+    for (const t of rotated) saveAuth(hadFile ? t : undefined);
   }
   return g.__thusoAuth;
 }
@@ -113,9 +116,8 @@ function rotateDemoSecrets(tenants: StoredTenantRow[]): StoredTenantRow[] {
 function saveAuth(changedTenant?: StoredTenantRow, changedUser?: StoredUserRow) {
   const s = store();
   try {
-    fs.mkdirSync(path.dirname(FILE), { recursive: true });
-    fs.writeFileSync(FILE, JSON.stringify({ tenants: s.tenants, users: s.users }, null, 2), 'utf8');
-  } catch { /* read-only disk */ }
+    writeFileSafe(FILE, JSON.stringify({ tenants: s.tenants, users: s.users }, null, 2));
+  } catch { /* disk full or read-only: the last good copy stays */ }
   if (changedTenant) void upsertTenantToDb(changedTenant).then((ok) => { if (ok) markSynced('auth', changedTenant.id); });
   if (changedUser) void upsertUserToDb(changedUser);
 }
@@ -156,6 +158,8 @@ export async function hydrateAuthFromDb(): Promise<void> {
   const byU = new Map(s.users.map((u) => [u.id, u]));
   for (const u of loaded.users) byU.set(u.id, u);
   s.users = [...byU.values()];
+  // This server's own copy, from now on.
+  saveAuth();
 }
 
 /* ── Password & Session Crypto ────────────────────────────────────────────── */
@@ -172,8 +176,7 @@ function sessionSecret(): string {
   if (secret.length < 32) {
     secret = randomBytes(32).toString('hex');
     try {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, secret, { encoding: 'utf8', mode: 0o600 });
+      writeFileSafe(file, secret, { mode: 0o600 });
     } catch { /* read-only disk: sessions last until restart */ }
   }
   if (process.env.NODE_ENV === 'production') {

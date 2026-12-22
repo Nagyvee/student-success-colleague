@@ -19,6 +19,7 @@ import { checkReplies, hydrateMailWatch } from '@/lib/email/watch';
 import { hydrateAgentRuns, resumeDueRuns } from './agentRuns';
 import { autopilotForKinds, dispatchRecordEvents, hydrateAgentSchedule, runScheduledAgents } from './agentTriggers';
 import { ensureDepartmentModel } from './departments';
+import { aliveBeforeStart, beat } from './heartbeat';
 
 /* Always on.
  *
@@ -46,7 +47,7 @@ const SWEEP_GOAL = 'Weekly sweep: check every cohort and get every learner who i
 const SWEEP_DAY = 1;      // Monday
 const SWEEP_HOUR = 7;     // 07:00, server time (SAST)
 
-type Hub = { queue: Job[]; nextSweep: number; lastSweep: number | null; reading: boolean; lastRead: number; nextReport: number; lastFollowUp?: number; lastMoodleSync?: number; syncingMoodle?: boolean; lastSourcePoll?: number; lastScheduleCheck?: number; lastCampaignPump?: number; lastMailCheck?: number; lastVideoCheck?: number; booted?: boolean; repairedScores?: boolean; lastDialerSync?: number; lastWhatsApp?: number; lastWaWatch?: number; lastWaReplies?: number; lastOutbound?: number; lastVoucherReminders?: number; lastHousekeeping?: number };
+type Hub = { queue: Job[]; nextSweep: number; lastSweep: number | null; reading: boolean; lastRead: number; nextReport: number; lastFollowUp?: number; lastMoodleSync?: number; syncingMoodle?: boolean; lastSourcePoll?: number; lastScheduleCheck?: number; lastCampaignPump?: number; lastMailCheck?: number; lastVideoCheck?: number; booted?: boolean; repairedScores?: boolean; lastDialerSync?: number; lastWhatsApp?: number; lastWaWatch?: number; lastWaReplies?: number; lastOutbound?: number; lastVoucherReminders?: number; lastHousekeeping?: number; lastTickAt?: number; waCatchUpAfter?: number; waCatchUpFrom?: number };
 const g = globalThis as unknown as { __ssAutoMap?: Map<string, Hub>; __ssTimer?: ReturnType<typeof setInterval> | null; __thusoBoot?: Promise<void> };
 
 function hub(tenantId = currentTenantId()): Hub {
@@ -303,6 +304,18 @@ function tick() {
       }).catch(() => { /* next start */ });
     }
     resumeDueRuns();
+    // WhatsApps sent while Thuso was down, full or starting never reached it (ManyChat gives up): looked up once
+    // it is settled, from when it went quiet. After a start that is the heartbeat's time; a pause in the ticks counts too.
+    const tickAt = Date.now();
+    if (tid === DEFAULT_TENANT_ID) beat(tickAt);
+    if (h.lastTickAt && tickAt - h.lastTickAt > 5 * 60_000) h.waCatchUpFrom = Math.min(h.waCatchUpFrom ?? h.lastTickAt, h.lastTickAt);
+    h.lastTickAt = tickAt;
+    if (!h.waCatchUpAfter) { h.waCatchUpAfter = tickAt + 60_000; h.waCatchUpFrom = aliveBeforeStart() ?? 0; }
+    if (h.waCatchUpFrom !== undefined && tickAt >= h.waCatchUpAfter) {
+      const from = h.waCatchUpFrom;
+      h.waCatchUpFrom = undefined;
+      void import('@/lib/nurture/waReplies').then((w) => w.catchUpWhatsApp(from, tid)).catch(() => { /* the next pause or start */ });
+    }
     // Thuso and the dialer in step: every qualified lead is there; applied and enrolled come back (every 30 minutes).
     if (!h.lastDialerSync || Date.now() - h.lastDialerSync >= 30 * 60_000) {
       h.lastDialerSync = Date.now();

@@ -1,18 +1,22 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_TENANT_ID, currentTenantId } from '@/lib/auth/tenantContext';
-import { kvGetRow, kvSetJson } from '@/lib/db/postgres';
+import { dbConfigured, kvGetRow, kvSetJson } from '@/lib/db/postgres';
 import { serialWriter } from '@/lib/db/serialWriter';
 import { confirmedAt, fileTime, localWins, markSynced } from '@/lib/db/syncState';
+import { readJsonFile, writeFileSafe } from './safeFile';
 
 /* One persisted document per workspace.
  *
  * In memory for speed, written to .data/ so a restart keeps it, and to
  * Postgres (tenant_kv) when DATABASE_URL is set so a redeploy keeps it too.
  * Writes are debounced; hydrate() reads the database copy once on boot.
- * New stores use this instead of inventing another persistence pattern. */
+ * New stores use this instead of inventing another persistence pattern.
+ *
+ * A file that cannot be read (cut short when the disk was full) is never
+ * loaded as empty: it is moved aside (safeFile.ts), and until the database's
+ * copy has been read nothing is saved, so the stand-in never replaces it. */
 
-interface Slot<T> { value: T; timer: ReturnType<typeof setTimeout> | null; hydrated: boolean }
+interface Slot<T> { value: T; timer: ReturnType<typeof setTimeout> | null; hydrated: boolean; damaged?: string }
 
 export interface TenantDoc<T> {
   get(tenantId?: string): T;
@@ -34,10 +38,13 @@ export function tenantDoc<T>(name: string, init: () => T): TenantDoc<T> {
   function slot(tid: string): Slot<T> {
     let s = map.get(tid);
     if (!s) {
-      let value: T;
-      try { value = JSON.parse(fs.readFileSync(fileFor(tid), 'utf8')) as T; } catch { value = init(); }
-      s = { value, timer: null, hydrated: false };
+      const r = readJsonFile<T>(fileFor(tid));
+      s = { value: 'value' in r ? r.value : init(), timer: null, hydrated: false, damaged: 'broken' in r ? r.broken : undefined };
       map.set(tid, s);
+      if (s.damaged) {
+        console.warn(`[thuso] ${name}: the saved file could not be read (kept as ${s.damaged}); the database copy is used if there is one.`);
+        void hydrateSlot(tid);
+      }
     }
     return s;
   }
@@ -45,17 +52,14 @@ export function tenantDoc<T>(name: string, init: () => T): TenantDoc<T> {
   const mark = `doc:${name}`;
 
   function writeFile(tid: string) {
-    const file = fileFor(tid);
-    try {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, JSON.stringify(slot(tid).value), 'utf8');
-    } catch { /* read-only disk: the database copy still holds it */ }
+    try { writeFileSafe(fileFor(tid), JSON.stringify(slot(tid).value)); } catch { /* disk full or read-only: the last good copy stays */ }
   }
 
   // One copy at a time to the database, the newest last (see serialWriter); "synced" is the time of the
   // copy the database actually holds, so a later change that reached only the file wins on the next start.
   const pushers = new Map<string, ReturnType<typeof serialWriter<string>>>();
   function pushUp(tid: string) {
+    if (slot(tid).damaged) return;
     let push = pushers.get(tid);
     if (!push) {
       push = serialWriter<string>((json) => kvSetJson(name, json, tid), (takenAt) => markSynced(mark, tid, takenAt));
@@ -64,8 +68,51 @@ export function tenantDoc<T>(name: string, init: () => T): TenantDoc<T> {
     void push(() => JSON.stringify(slot(tid).value));
   }
   function flush(tid: string) {
+    if (slot(tid).damaged) return;
     writeFile(tid);
     pushUp(tid);
+  }
+
+  /** The file was damaged: the database's copy, once it can be read. */
+  async function recover(tid: string, s: Slot<T>) {
+    const row = await kvGetRow<T>(name, tid);
+    if (row === undefined && dbConfigured()) {
+      // The database cannot be reached yet: asked again in a minute; nothing is saved meanwhile.
+      s.hydrated = false;
+      setTimeout(() => { void hydrateSlot(tid); }, 60_000).unref?.();
+      return;
+    }
+    const was = s.damaged;
+    s.damaged = undefined;
+    if (row) {
+      s.value = row.value;
+      markSynced(mark, tid);
+    }
+    writeFile(tid);
+    if (!row) pushUp(tid);
+    const text = row
+      ? `Thuso's saved copy of "${name}" could not be read (the disk was full when it was saved), so it was loaded from the database. The damaged file is kept as ${was}.`
+      : `Thuso's saved copy of "${name}" could not be read (the disk was full when it was saved) and the database has no copy, so it started again empty. The damaged file is kept as ${was}.`;
+    void import('./store').then((st) => st.log('system', row ? 'info' : 'error', text)).catch(() => {});
+  }
+
+  async function hydrateSlot(tid: string) {
+    const s = slot(tid);
+    if (s.hydrated) return;
+    s.hydrated = true;
+    if (s.damaged) return recover(tid, s);
+    const row = await kvGetRow<T>(name, tid);
+    // Database unreachable: keep the local copy; the next save sends it up.
+    if (row === undefined) return;
+    const local = fileTime(fileFor(tid));
+    if (row === null || localWins(local, confirmedAt(mark, tid), row.updatedAt)) {
+      // Nothing in the database yet, or this copy changed while the database was unreachable: send it up.
+      if (local != null || row === null) pushUp(tid);
+      return;
+    }
+    s.value = row.value;
+    writeFile(tid);
+    markSynced(mark, tid);
   }
 
   return {
@@ -76,22 +123,6 @@ export function tenantDoc<T>(name: string, init: () => T): TenantDoc<T> {
       if (s.timer) return;
       s.timer = setTimeout(() => { s.timer = null; flush(tid); }, 400);
     },
-    async hydrate(tid = currentTenantId()) {
-      const s = slot(tid);
-      if (s.hydrated) return;
-      s.hydrated = true;
-      const row = await kvGetRow<T>(name, tid);
-      // Database unreachable: keep the local copy; the next save sends it up.
-      if (row === undefined) return;
-      const local = fileTime(fileFor(tid));
-      if (row === null || localWins(local, confirmedAt(mark, tid), row.updatedAt)) {
-        // Nothing in the database yet, or this copy changed while the database was unreachable: send it up.
-        if (local != null || row === null) pushUp(tid);
-        return;
-      }
-      s.value = row.value;
-      writeFile(tid);
-      markSynced(mark, tid);
-    },
+    hydrate(tid = currentTenantId()) { return hydrateSlot(tid); },
   };
 }
