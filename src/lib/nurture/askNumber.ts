@@ -13,8 +13,8 @@ import { log as storeLog } from '@/lib/engine/store';
  * they answer with a number, it goes on their record as the number to call
  * (callback_phone), and the next check (every 30 minutes) hands them to the
  * dialer with it. Until then the dialer is not asked again with the same
- * number, and the daily report lists them as waiting for their number, not
- * as something broken.
+ * number. The daily report mentions them once, on the day Thuso emails them,
+ * as waiting for their number, not as something broken.
  *
  * Any lead, not only these: a number someone writes on WhatsApp or by email is
  * the number to call them on (in South Africa many chat on one number and take

@@ -157,18 +157,24 @@ test('no number in the reply, their own number, or someone who unsubscribed: not
   assert.equal(m.rec.getRecord(m.src.LEADS_SOURCE_ID, 'gone@example.com')!.fields.callback_phone, undefined);
 }));
 
-test('the report lists them as waiting for their number, not as critical', () => T(() => {
+test('the report tells of them once, as waiting for their number, not as critical', () => T(() => {
   m.rec.removeRecords((r) => r.sourceId === m.src.LEADS_SOURCE_ID);
   lead('a@example.com', { name: 'Nomthandazo Simelane', number_asked_at: new Date(NOW).toISOString() });
   lead('b@example.com', { name: 'Mohamed Abdilqani', dialer_status: 'failed: This lead needs a usable phone number (got "44759310330").' }, '44759310330');
+  lead('c-no-email', { name: 'Lindiwe Dube' }, '+2772', '');
   const r = m.rep.buildNurtureReport(NOW - 86_400_000, NOW + 3_600_000, null);
   assert.equal(r.critical, undefined, 'nothing anyone can call is critical');
   assert.match(r.title, /^📊/);
   const look = r.fields.find((f) => /Worth a look/.test(f.name))?.value || '';
-  assert.match(look, /2 qualified leads the dialer cannot take: no full cellphone number \(Nomthandazo Simelane, \+27837377, Mohamed Abdilqani, 44759310330\)\./);
+  assert.match(look, /2 qualified leads the dialer cannot take: no full cellphone number \(Nomthandazo Simelane, \+27837377, Lindiwe Dube, \+2772\)\./);
   assert.match(look, /Thuso emailed 1 for their number; when they reply with it, they go to the dialer by themselves\./);
-  assert.match(look, /Thuso emails 1 for their number, between 08:00 and 18:00\./);
+  assert.match(look, /Lindiwe Dube: no email address either/);
+  assert.doesNotMatch(look, /Mohamed Abdilqani/, 'not emailed yet: told on the day Thuso emails them (their lead card said it already)');
   assert.doesNotMatch(look, /call them now/);
+  // The next day: nothing new about them, so nothing in the report.
+  const next = m.rep.buildNurtureReport(NOW + 3_600_000, NOW + 86_400_000, null);
+  assert.doesNotMatch(next.fields.map((f) => f.value).join('\n'), /cannot take|Nomthandazo|Lindiwe/);
+  m.rec.removeRecords((r) => r.key === 'c-no-email');
   // Any other refusal is still critical.
   lead('c@example.com', { name: 'Other Lead', dialer_status: 'failed: HTTP 500' }, '+27821234567');
   const r2 = m.rep.buildNurtureReport(NOW - 86_400_000, NOW + 3_600_000, null);
