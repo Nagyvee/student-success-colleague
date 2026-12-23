@@ -401,6 +401,7 @@ function mergeHandoff(next: TenantIntegrations['handoff'], prev: TenantIntegrati
     dialerOn: typeof next.dialerOn === 'boolean' ? next.dialerOn : p.dialerOn,
     reportOn: typeof next.reportOn === 'boolean' ? next.reportOn : p.reportOn,
     alertsOn: typeof next.alertsOn === 'boolean' ? next.alertsOn : p.alertsOn,
+    serverAlertsOn: typeof next.serverAlertsOn === 'boolean' ? next.serverAlertsOn : p.serverAlertsOn,
   };
 }
 

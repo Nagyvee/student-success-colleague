@@ -62,7 +62,7 @@ test('a nearly full disk: more goes, and the report says it first, in red, with 
   assert.equal(fs.readdirSync(path.join(dir, 'backups')).length, 2, 'the newest 2 backups');
   const disk = m.pr.openProblems('default', NOW).find((p) => p.key === 'disk');
   assert.ok(disk?.critical, 'critical at once');
-  assert.match(disk!.why, /^Only 2\.0 GB free on the server's disk, after Thuso removed .* of its own old files\.$/);
+  assert.match(disk!.why, /^Only 2\.0 GB free on the server's storage, after Thuso removed .* of its own old files\.$/);
   assert.match(m.pr.KINDS.disk.fix, /free-space\.ps1 -Apply/);
   assert.equal(Object.keys(m.pr.KINDS)[0], 'disk', 'said before anything else that fails because of it');
   // Space again: the warning is over.

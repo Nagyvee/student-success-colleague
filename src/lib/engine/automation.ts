@@ -379,8 +379,12 @@ function tick() {
       void import('@/lib/nurture/offerSeeds').then((o) => o.seedOffers(tid)).catch(() => { /* next minute */ });
       // The long lead cards posted before are shortened in place, a page at a time, until none are left.
       void import('@/lib/nurture/discordTidy').then((d) => d.tidyPastCards(tid)).catch(() => { /* next minute */ });
+      // The server itself (CPU, memory, storage): measured once for all workspaces; each one hears what it means.
+      void import('./serverHealth').then((x) => x.watchServer(tid)).catch(() => { /* next minute */ });
       // Something critical broke, or works again: the team hears at once, when that is switched on.
       void import('@/lib/nurture/alerts').then((a) => a.alertProblems(tid)).catch(() => { /* next minute */ });
+      // A note the team reads once (what happened in an outage, and what to look at first next time).
+      void import('@/lib/nurture/notices').then((x) => x.postNotices(tid)).catch(() => { /* next minute */ });
     }
   }
   // The tutoring team (sweeps, follow-ups, learner-sheet and Moodle triggers) works for Student Success and Learning:

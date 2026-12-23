@@ -169,6 +169,8 @@ export interface Handoff {
   reportOn?: boolean;
   /** Tell the team in Discord the moment something critical breaks, and when it works again. */
   alertsOn?: boolean;
+  /** Tell the team when the server itself struggles (its CPU, memory or storage), and when it is over. On unless off. */
+  serverAlertsOn?: boolean;
 }
 
 function handoffSettings(tenantId = currentTenantId()): Required<Pick<Handoff, 'discordWebhook' | 'dialerUrl' | 'dialerKey'>> & { dialerOn: boolean } {

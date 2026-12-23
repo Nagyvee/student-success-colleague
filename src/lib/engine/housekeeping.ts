@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { currentTenantId } from '@/lib/auth/tenantContext';
-import { noteFine, noteProblem } from './problems';
+import { freeBytes, LOW_BYTES, mirrorServer, recordStorage } from './serverHealth';
 import { log } from './store';
+
+export { freeBytes, LOW_BYTES };
 
 /* Thuso keeps the server's disk from filling up (it did, on 21 December 2026,
  * and everything stopped: leads, replies, the dialer, WhatsApp).
@@ -13,27 +15,13 @@ import { log } from './store';
  *   - its own logs older than 14 days (logs/),
  *   - nightly backups beyond the newest 7 (backups/).
  * When the disk is nearly full it removes more (audio after 3 days, logs after
- * 3 days, backups beyond the newest 2) and says so in the report, in red, with
- * what to do (deploy/windows/free-space.ps1 -Apply). Never Thuso's data, its
- * build or anything outside its own folder. */
+ * 3 days, backups beyond the newest 2). Saying so, in red, with what to do
+ * (deploy/windows/free-space.ps1 -Apply), is serverHealth.ts's: it tells every
+ * workspace. Never Thuso's data, its build or anything outside its own folder. */
 
 const DAY = 86_400_000;
-/** Below this much free space the report says it in red, and Thuso removes more. */
-export const LOW_BYTES = 5 * 1024 ** 3;
-/** Above this, the warning is over. */
-const OK_BYTES = 8 * 1024 ** 3;
 
 export interface Tidy { freeBytes: number | null; low: boolean; removed: number; freed: number }
-
-/** Free space on the disk the app runs from, or null when it cannot be read. */
-export async function freeBytes(dir = process.cwd()): Promise<number | null> {
-  try {
-    const s = await fs.promises.statfs(dir);
-    return Number(s.bavail) * Number(s.bsize);
-  } catch {
-    return null;
-  }
-}
 
 async function walk(dir: string, out: { file: string; size: number; at: number }[] = []): Promise<typeof out> {
   let names: fs.Dirent[] = [];
@@ -87,11 +75,9 @@ export async function housekeeping(root = process.cwd(), tenantId = currentTenan
     const after = (await measure(root)) ?? before;
     const gb = (b: number) => `${(b / 1024 ** 3).toFixed(1)} GB`;
     if (removed) log('system', 'info', `Tidied the server: removed ${removed} file${removed === 1 ? '' : 's'} Thuso no longer needs (old video audio, old logs, old backups), ${gb(freed)}.${after !== null ? ` ${gb(after)} free.` : ''}`);
-    if (after !== null && after < LOW_BYTES) {
-      noteProblem('disk', { why: `Only ${gb(after)} free on the server's disk${removed ? `, after Thuso removed ${gb(freed)} of its own old files` : ''}.`, sure: true }, tenantId, now);
-    } else if (after !== null && after > OK_BYTES) {
-      noteFine('disk', tenantId, now);
-    }
+    // The reading is the server's: this workspace hears it now, the others at their next minute.
+    recordStorage(after, now, removed ? Math.max(freed, 1) : 0);
+    mirrorServer(tenantId, now);
     return { freeBytes: after, low, removed, freed };
   } finally {
     running = false;

@@ -1118,6 +1118,18 @@ export default function WorkspaceClient() {
                 WhatsApp, email, new leads, replies or the AI stops: one message in Discord when it breaks and one when it works again, without waiting for 17:00. Off until you switch it on.
               </span>
             </label>
+            <label className="switch" style={{ gridColumn: '1 / -1', alignItems: 'flex-start', lineHeight: 1.45 }}>
+              <input
+                type="checkbox"
+                checked={form.handoff?.serverAlertsOn !== false}
+                onChange={(e) => updateField('handoff', { ...(form.handoff || {}), serverAlertsOn: e.target.checked })}
+              />
+              <i />
+              <span style={{ display: 'block' }}>
+                <b style={{ color: 'var(--ink)' }}>Tell the team when the server itself struggles</b><br />
+                Its CPU or memory stays nearly full, its storage runs low, or several services fail at once: a heads-up in Discord, and a note when it is over with what to check first next time. On unless you switch it off.
+              </span>
+            </label>
           </div>
           <div className="pg-actions">
             <button

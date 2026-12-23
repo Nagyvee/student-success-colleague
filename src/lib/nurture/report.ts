@@ -8,7 +8,7 @@ import { currentTenantId } from '@/lib/auth/tenantContext';
 import { meta } from './store';
 import { discordWebhook, isDiscordHook } from './qualify';
 import { UNKNOWN_CHANNEL, leadChannel } from './channel';
-import { KINDS, fixedProblems, openProblems, safeReason, type Problem } from '@/lib/engine/problems';
+import { KINDS, SERVER_KEYS, fixedProblems, unreached, openProblems, safeReason, type Problem } from '@/lib/engine/problems';
 import { silentWhatsApps, whatsappDay } from './whatsapp';
 import { noUsableNumber, numberToCall } from './askNumber';
 import { getAcademyContext, getTenantIntegrations } from '@/lib/auth/accounts';
@@ -129,13 +129,16 @@ function problemFields(recs: DataRecord[], from: number, to: number, wa: ReturnT
   const critical: string[] = [];
   const box = (what: string, lines: string[]) => { critical.push(what); fields.push({ name: `🚨 CRITICAL: ${what}`, value: lines.filter(Boolean).join('\n').slice(0, 1024), tone: 'bad' }); };
 
+  // The server struggling (its storage, CPU or memory, or everything at once): the services that fail now are probably not their accounts.
+  const server = open.some((p) => SERVER_KEYS.has(p.key));
   for (const p of open.filter((x) => x.critical)) {
     const failed = p.key === 'whatsapp' ? wa.failed.map((x) => x.name) : p.people;
     box(KINDS[p.key].what, [
-      `Since **${when(p.firstAt)}**${p.times > 1 ? ` (failed ${p.times} times, last ${when(p.lastAt)})` : ''}.`,
+      `Since **${when(p.firstAt)}**${p.times > 1 && !SERVER_KEYS.has(p.key) ? ` (failed ${p.times} times, last ${when(p.lastAt)})` : ''}.`,
       `Why: ${sentence(p.why)}`,
       failed.length ? `Could not be sent to: ${names(failed)}.` : '',
       p.key === 'whatsapp' && wa.waiting ? `${plural(wa.waiting, 'lead is', 'leads are')} waiting for one.` : '',
+      server && unreached(p) ? 'Probably the server, not the account: see the server above first.' : '',
       `What to do: ${KINDS[p.key].fix}`,
     ]);
   }

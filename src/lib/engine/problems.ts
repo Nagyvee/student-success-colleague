@@ -11,15 +11,19 @@ import { currentTenantId } from '@/lib/auth/tenantContext';
  * alerts read it from here, so a thing that stopped is never just a low
  * number. */
 
-export type ProblemKey = 'disk' | 'whatsapp' | 'whatsapp_connect' | 'whatsapp_answer' | 'email' | 'mailbox' | 'leads' | 'leads_tabs' | 'ai' | 'voice_notes' | 'voice';
+export type ProblemKey = 'disk' | 'cpu' | 'memory' | 'server' | 'whatsapp' | 'whatsapp_connect' | 'whatsapp_answer' | 'email' | 'mailbox' | 'leads' | 'leads_tabs' | 'ai' | 'voice_notes' | 'voice';
 
 interface Kind { what: string; was: string; fix: string; critical: boolean; graceMs: number }
 const MIN = 60_000;
 
 /** What each one is called, what to do about it, and how long it may last before it counts. Most important first. */
 export const KINDS: Record<ProblemKey, Kind> = {
-  // First: when the disk is full, everything else fails with it (21 December 2026).
-  disk: { what: 'The server is almost out of disk space', was: 'The server was almost out of disk space', fix: 'Thuso already removed its own old files. On the server, run deploy\\windows\\free-space.ps1 -Apply (it removes only what is safe) and send the list it prints of the biggest folders.', critical: true, graceMs: 0 },
+  // First, the server itself (serverHealth.ts): when it struggles, everything else fails with it. Its storage filled
+  // up on 21 December 2026; on 22–23 December something on it held the CPU at 100%. Only the three are named.
+  disk: { what: 'The server\'s storage is almost full', was: 'The server\'s storage was almost full', fix: 'Thuso already removed its own old files. On the server, run deploy\\windows\\free-space.ps1 -Apply (it removes only what is safe) and send the list it prints of the biggest folders.', critical: true, graceMs: 0 },
+  cpu: { what: 'The server\'s CPU is overloaded', was: 'The server\'s CPU was overloaded', fix: 'Something on the server is using nearly all of its CPU, so Thuso slows down and its emails, replies, AI and WhatsApp time out. On the server, open Task Manager and sort by CPU. The accounts are fine: don\'t change keys or passwords.', critical: true, graceMs: 0 },
+  memory: { what: 'The server is running out of memory', was: 'The server ran low on memory', fix: 'Something on the server is using nearly all of its memory, so everything on it slows down. On the server, open Task Manager and sort by Memory. The accounts are fine: don\'t change keys or passwords.', critical: true, graceMs: 0 },
+  server: { what: 'Several services are failing at once: probably the server', was: 'Several services failed at once', fix: 'When everything fails together, the cause is the server or its internet connection, not the accounts: don\'t change keys, passwords or billing. On the server, open Task Manager → Performance and check the CPU, memory and storage. If they look fine, ask the hosting company about the server\'s connection.', critical: true, graceMs: 0 },
   whatsapp: { what: 'WhatsApp follow-ups are not going out', was: 'WhatsApp follow-ups stopped', fix: 'In ManyChat, check the subscription and billing, and Settings → WhatsApp. Then press "Check ManyChat" in Thuso (Channels & API).', critical: true, graceMs: 30 * MIN },
   whatsapp_answer: { what: 'WhatsApp answers are not reaching leads who wrote', was: 'WhatsApp answers did not reach leads', fix: 'Answer them in ManyChat, and check its subscription and Settings → WhatsApp.', critical: true, graceMs: 30 * MIN },
   whatsapp_connect: { what: 'Thuso cannot use the ManyChat account', was: 'Thuso could not use ManyChat', fix: 'In ManyChat, check the subscription and billing, and that the API key is still the one in Thuso.', critical: true, graceMs: 45 * MIN },
@@ -32,6 +36,22 @@ export const KINDS: Record<ProblemKey, Kind> = {
   voice: { what: 'New videos have no recorded voice', was: 'New videos had no recorded voice', fix: 'Check the voice account: its credit and its key.', critical: false, graceMs: 30 * MIN },
 };
 const ORDER = Object.keys(KINDS) as ProblemKey[];
+
+/** About the machine, not an account. The team hears when one of these is over even if the alert that it began never
+ *  got out (the server was too busy to send it), with what to look at first next time. */
+export const SERVER_KEYS: ReadonlySet<ProblemKey> = new Set<ProblemKey>(['disk', 'cpu', 'memory', 'server']);
+
+/** What to look at first when the server is the cause. */
+export const NEXT_TIME = 'when several things fail at once, look at the server first: its CPU, memory and storage (on the server, Task Manager → Performance). The accounts, keys and billing are almost never the cause then.';
+
+/** Each service, in a few words. */
+export const SERVICE_LABEL: Partial<Record<ProblemKey, string>> = {
+  email: 'sending emails', mailbox: 'reading replies', ai: 'the AI', whatsapp_connect: 'ManyChat', whatsapp: 'WhatsApp follow-ups',
+  whatsapp_answer: 'WhatsApp answers', leads: 'the dialer', voice_notes: 'voice notes', voice: 'video voices', leads_tabs: 'the lead tabs',
+};
+
+/** No answer, or the connection dropped: what the server's trouble looks like from Thuso (not an account saying no). */
+const UNREACHED = /time(?:d)? ?out|aborted|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ESOCKET|EAI_AGAIN|ENOTFOUND|socket|network|connection|did not answer|\bTLS\b|fetch failed/i;
 
 export interface Problem {
   key: ProblemKey; critical: boolean;
@@ -114,6 +134,21 @@ export function openProblems(tenantId = currentTenantId(), now = Date.now()): Pr
   return list.some((p) => p.key === 'whatsapp') ? list.filter((p) => p.key !== 'whatsapp_connect') : list;
 }
 
+/** A service that failed because it could not be reached (not because its account said no). */
+export const unreached = (p: Pick<Problem, 'key' | 'why'>): boolean => Boolean(SERVICE_LABEL[p.key]) && UNREACHED.test(p.why);
+
+/** Services failing now because they could not be reached. Three at once is the server, not three accounts. */
+export function failedTogether(tenantId = currentTenantId(), now = Date.now()): ProblemKey[] {
+  return openProblems(tenantId, now).filter(unreached).map((p) => p.key);
+}
+
+/** Everything that was failing at some point between `from` and `to` (and lasted), once each, the most important first. */
+export function problemsBetween(from: number, to: number, tenantId = currentTenantId()): Problem[] {
+  const d = doc.get(tenantId);
+  const all = [...Object.values(d.open), ...d.past].filter((p): p is Problem => Boolean(p && counts(p) && p.firstAt <= to && (p.fixedAt || p.lastAt) >= from));
+  return ORDER.map((k) => all.find((p) => p.key === k)).filter((p): p is Problem => Boolean(p));
+}
+
 /** What broke and works again, in a window. */
 export function fixedProblems(from: number, to: number, tenantId = currentTenantId()): Problem[] {
   const list = doc.get(tenantId).past.filter((p) => (p.fixedAt || 0) > from && (p.fixedAt || 0) <= to);
@@ -122,15 +157,15 @@ export function fixedProblems(from: number, to: number, tenantId = currentTenant
 
 const AGAIN_MS = 2 * 3_600_000;
 
-/** What the team has not been told yet: critical problems that broke, and ones they were told about that work again.
- *  One that comes and goes is told at most every two hours. */
+/** What the team has not been told yet: critical problems that broke, and ones they were told about that work again
+ *  (the server's, also when its alert never got out). One that comes and goes is told at most every two hours. */
 export function untold(tenantId = currentTenantId(), now = Date.now()): { broke: Problem[]; fixed: Problem[] } {
   const d = doc.get(tenantId);
   return {
     broke: openProblems(tenantId, now).filter((p) => p.critical && !p.toldAt && now - (d.told[p.key] || 0) >= AGAIN_MS
       // Told already that the account cannot be used: the same thing.
       && !(p.key === 'whatsapp' && d.open.whatsapp_connect?.toldAt)),
-    fixed: d.past.filter((p) => p.toldAt && !p.toldFixedAt && now - (p.fixedAt || 0) < 86_400_000),
+    fixed: d.past.filter((p) => (p.toldAt || SERVER_KEYS.has(p.key)) && !p.toldFixedAt && now - (p.fixedAt || 0) < 86_400_000),
   };
 }
 
