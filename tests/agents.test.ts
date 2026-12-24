@@ -161,9 +161,50 @@ test('a lead from ads gets saved messages (no AI), warms up, and a hot lead gets
   assert.ok(z, 'Zinhle picked up the hot lead');
   const zr = await settle(z.id);
   assert.ok(zr.logs.some((l) => /Personal note/.test(l.title) && l.status === 'ok'), JSON.stringify(zr.logs.map((l) => l.detail)));
+  // The team hears when she takes them over (with the Discord card), before her note, which can wait a day.
+  const at = (re: RegExp) => zr.logs.findIndex((l) => re.test(l.title));
+  assert.ok(at(/Hand to a consultant today/) >= 0 && at(/Hand to a consultant today/) < at(/Personal note/), JSON.stringify(zr.logs.map((l) => l.title)));
   // AI wrote for her only because she engaged: Thabo answered her question, Zinhle wrote to her as a hot lead.
   assert.equal(m.nstore.meta().stats.aiSends, 2);
   assert.equal(m.nstore.meta().stats.librarySends, 1);
+}));
+
+test('Zinhle tells the team when she takes a hot lead over, not a day later; her runs under way do not send it late', () => T(async () => {
+  setMode({ requireApproval: false, autoRunMode: true });
+  const titles = (steps: { title: string }[]) => steps.map((x) => x.title);
+  // A workspace from before: the team was told after her note to the lead (24 December 2026).
+  const old = [...m.wfs.getWorkflow('wf_zinhle')!.steps!];
+  const [tell] = old.splice(old.findIndex((x) => x.title === 'Hand to a consultant today'), 1);
+  old.splice(old.findIndex((x) => x.title === 'Personal note with their video') + 1, 0, tell);
+  m.wfs.updateWorkflow('wf_zinhle', { steps: old });
+  process.env.NURTURE_SPACING_HOURS = '24';
+  try {
+    // She had the welcome today, then turns hot: Zinhle's note waits a day (never two emails in a day).
+    const got = await m.trig.receiveLead({ name: 'Ayanda Khumalo', email: 'ayanda.k@example.com', course: 'Cybersecurity' });
+    await settle(m.runs.listAgentRuns({ workflowId: 'wf_naledi' }).find((r) => r.record.key === got.record.key)!.id);
+    for (const x of ['quiz', 'video'] as const) await m.track.noteEngagement({ t: 'default', s: 'src_leads', k: got.record.key, m: `msg_${x}`, x }, x);
+    assert.equal(m.rec.getRecord('src_leads', got.record.key)!.fields.engagement, 'hot');
+    const z = m.runs.listAgentRuns({ workflowId: 'wf_zinhle' }).find((r) => r.record.key === got.record.key)!;
+    const held = await settle(z.id);
+    assert.equal(held.status, 'waiting', JSON.stringify(held.logs.map((l) => l.detail)));
+    assert.ok(!held.logs.some((l) => l.title === 'Hand to a consultant today'), 'the old order: not told yet');
+
+    // The update: her job, and this run, tell the team first.
+    delete m.nstore.meta().seeded.zinhleTellsFirst;
+    m.dep.ensureDepartmentModel();
+    const order = titles(m.wfs.getWorkflow('wf_zinhle')!.steps!);
+    assert.deepEqual(order.slice(0, 5), ['Read everything they did', 'Take them over from Naledi', 'Hand to a consultant today', 'A video made for them', 'Personal note with their video']);
+    assert.deepEqual(titles(m.runs.getAgentRun(z.id)!.steps).slice(0, 5), order.slice(0, 5));
+
+    // A day later her note goes, and no late "call today" (the team had the Discord card when she took them over).
+    process.env.NURTURE_SPACING_HOURS = '0';
+    assert.ok(m.runs.resumeNow(z.id));
+    const after = await settle(z.id);
+    assert.ok(after.logs.some((l) => /Personal note/.test(l.title) && l.status === 'ok'), JSON.stringify(after.logs.map((l) => l.detail)));
+    assert.ok(!after.logs.some((l) => l.title === 'Hand to a consultant today'), 'no late "call today"');
+  } finally {
+    process.env.NURTURE_SPACING_HOURS = '0';
+  }
 }));
 
 test('an unsubscribe stops every journey for that lead', () => T(async () => {

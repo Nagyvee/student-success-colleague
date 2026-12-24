@@ -2,6 +2,7 @@ import type { AgentStep, AgentTrigger, CustomAgentDef, DepartmentKind, OfficeDef
 import { getModelVersion, listCustomAgents, listOffices, replaceDepartments, saveCustomAgent } from './offices';
 import { sanitizeSteps } from './stepSchema';
 import { createWorkflow, listWorkflows, updateWorkflow } from './workflows';
+import { moveStepInRuns } from './agentRuns';
 import { LEADS_SOURCE_ID, MOODLE_SOURCE_ID, listSources, saveSource } from '@/lib/data/sources';
 import { getTenantIntegrations } from '@/lib/auth/accounts';
 import { currentTenantId } from '@/lib/auth/tenantContext';
@@ -114,9 +115,11 @@ const KEEP_IN_TOUCH = (): AgentStep[] => [
 export const ZINHLE_STEPS = (): AgentStep[] => [
   s('ai_task', 'Read everything they did', { instructions: 'From the form answers, what they opened and clicked (last_clicked, engagement_score), their quiz result (fit_track, fit_programme) and anything they wrote, say in two lines what they most want and what is most likely holding them back.', saveAs: 'lead_brief' }),
   s('take_over', 'Take them over from Naledi'),
+  // The team hears now, with the Discord card and the hand-over to the dialer: the note to the lead below can wait a
+  // day (never two emails in a day), and a "call today" a day late reads as a new hot lead (24 December 2026).
+  s('notify_team', 'Hand to a consultant today', { instructions: 'This lead is very interested. Summarise what they looked at, their quiz result and what they want, and recommend calling them today.' }),
   s('ai_video', 'A video made for them', { instructions: 'Speak to their goal and answer what is holding them back.' }),
   s('ai_message', 'Personal note with their video', { channel: 'email_whatsapp', review: true, instructions: 'They have been reading our messages and are close to deciding. Write a short, personal note: say you made them a short video (it is attached below your message as a card), speak to what they want and what is holding them back (lead_brief), and ask for one next step: a 10-minute call (ask what time suits them today or tomorrow) or starting the application. Never mention scores or that we track clicks. No pressure.' }),
-  s('notify_team', 'Hand to a consultant today', { instructions: 'This lead is very interested. Summarise what they looked at, their quiz result and what they want, and recommend calling them today.' }),
   s('wait', 'Give them 2 days', { hours: 48 }),
   s('condition', 'Applied yet?', {
     condition: { mode: 'rule', field: 'status', op: 'eq', value: 'applied' },
@@ -266,6 +269,8 @@ export const PAUSED_WORKFLOWS = ['wf_sipho', 'wf_lerato'];
 const OLD_NALEDI_TITLES = ['Qualify the lead', 'Personal welcome', 'Mark as contacted', 'Follow up until they apply', 'Did they reply?'];
 const ZINHLE_DESCRIPTION = 'When a lead turns hot (opening, clicking, taking the quiz, watching their video), Zinhle takes them over from Naledi, makes them a short video of their own, sends it with a personal note, asks a consultant to call today, gives a thank-you voucher, and keeps giving them new reasons to say yes until they apply.';
 const PREV_NALEDI_TITLES = ['Welcome + career-fit quiz', 'Mark as contacted', 'Give them 2 days', 'Opened or clicked anything?', 'Give them 3 days', 'Proof: how it works for people like them', 'Give them 4 days', 'Still cold?'];
+/** Zinhle's steps before the team was told first (the order the seeds had until 24 December 2026). */
+const NOTE_FIRST_ZINHLE_TITLES = ['Read everything they did', 'Take them over from Naledi', 'A video made for them', 'Personal note with their video', 'Hand to a consultant today', 'Give them 2 days', 'Applied yet?', 'Keep converting', 'Stay close until they apply'];
 const PREV_ZINHLE_TITLES = ['Read everything they did', 'A video made for them', 'Personal note with their video', 'Hand to a consultant today', 'Give them 2 days', 'Applied yet?'];
 const PREV_THABO_TITLES = ['Asked us to stop?', 'Needs a person?', 'Ready to sign up?'];
 const OLD_ZINHLE_TITLES = ['Read everything they did', 'Personal note', 'Hand to a consultant today', 'Give them 2 days', 'Applied yet?'];
@@ -635,6 +640,7 @@ export function ensureDepartmentModel(tenantId = currentTenantId()): boolean {
   nm.seeded.sales ||= Date.now();
   nm.seeded.ongoing ||= Date.now();
   nm.seeded.focus ||= Date.now();
+  nm.seeded.zinhleTellsFirst ||= Date.now();
   seedStarterOffers();
   if (!listMessages().length) seedStarterLibrary();
   // After the starters (an empty library is what tells it to add them).
@@ -753,6 +759,22 @@ function applyNurtureSetup() {
       updateWorkflow(wf.id, { steps: [...steps.slice(0, at + 1), ...freshIds([CLOSED_STEP()]), ...steps.slice(at + 1)] });
     }
     m.seeded.closedBySales = Date.now(); changed = true;
+  }
+  if (!m.seeded.zinhleTellsFirst) {
+    // Zinhle tells the team when she takes a lead over (with the Discord card), not after her note to them, which
+    // waits a day when they had an email that day. Her job as it was (nobody edited it), and her runs under way:
+    // one already past taking them over does not send it late (the team had the Discord card then).
+    const zw = listWorkflows().find((w) => w.id === 'wf_zinhle');
+    const order = (zw?.steps || []).map((x) => x.title);
+    if (zw && JSON.stringify(order) === JSON.stringify(NOTE_FIRST_ZINHLE_TITLES)) {
+      const steps = [...(zw.steps || [])];
+      const [tell] = steps.splice(order.indexOf('Hand to a consultant today'), 1);
+      steps.splice(order.indexOf('Take them over from Naledi') + 1, 0, tell);
+      updateWorkflow('wf_zinhle', { steps });
+      const moved = moveStepInRuns('wf_zinhle', 'Hand to a consultant today', 'Take them over from Naledi');
+      log('system', 'info', `Zinhle now tells the team the moment she takes a hot lead over (with the Discord card), not a day later.${moved ? ` ${moved} lead${moved === 1 ? '' : 's'} she is already working with: no late "call today" (the team had them in Discord then).` : ''}`, { dept: 'admissions' });
+    }
+    m.seeded.zinhleTellsFirst = Date.now(); changed = true;
   }
   if (!m.seeded.costFix) {
     // Samples used to count as AI messages to leads; with no real leads yet, every one of them was a sample.

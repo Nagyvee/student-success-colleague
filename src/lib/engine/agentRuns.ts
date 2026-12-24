@@ -1004,6 +1004,26 @@ export function clearAgentRuns(): number {
   return n;
 }
 
+/** A job's step moved earlier: its runs under way follow the new order. A run already past the place it moved to
+ *  skips it (it was meant for then). Only top-level steps. Returns how many runs changed. */
+export function moveStepInRuns(workflowId: string, title: string, afterTitle: string, tenantId = currentTenantId()): number {
+  let n = 0;
+  for (const r of doc.get(tenantId)) {
+    if (!ACTIVE.includes(r.status) || r.workflowId !== workflowId) continue;
+    const steps = [...(r.steps || [])];
+    const from = steps.findIndex((x) => x.title === title);
+    if (from < 0 || steps.findIndex((x) => x.title === afterTitle) < 0) continue;
+    const [step] = steps.splice(from, 1);
+    const to = steps.findIndex((x) => x.title === afterTitle) + 1;
+    if (to === from) continue;
+    steps.splice(to, 0, step);
+    r.steps = steps;
+    n++;
+  }
+  if (n) doc.save(tenantId);
+  return n;
+}
+
 /** Stop every active run about one person (they unsubscribed, or a person said so). */
 export function stopRunsFor(email: string, key: string, why: string, exceptRunId?: string): number {
   const e = email.trim().toLowerCase();
