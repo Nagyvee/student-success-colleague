@@ -98,6 +98,8 @@ interface WaState {
   unsure?: number;
   /** The lead the last account problem came up with: another one is tried next. */
   stuckOn?: string;
+  /** The last time Thuso went through who is due, and what came of it (the page shows it). */
+  last?: { at: number; tried: number; sent: number; leftOut: number; notSent: number; why?: string };
 }
 const waDoc = tenantDoc<WaState>('nurture-whatsapp', () => ({ day: '', sent: 0, pausedUntil: 0, lastError: '', fails: 0 }));
 const today = (now: number) => new Date(now + SAST_MS).toISOString().slice(0, 10);
@@ -244,9 +246,14 @@ export async function pumpWhatsApp(tenantId = currentTenantId(), now = Date.now(
   if (st.day !== today(now)) { st.day = today(now); st.sent = 0; st.fails = 0; }
   if (st.sent >= s.perDay) return 0;
   const due = dueLeads(now).filter((d) => s.flows[d.kind]);
-  if (!due.length) return 0;
+  if (!due.length) { st.last = { at: now, tried: 0, sent: 0, leftOut: 0, notSent: 0 }; waDoc.save(tenantId); return 0; }
   busy.add(tenantId);
   let sent = 0;
+  let tried = 0;
+  let leftOut = 0;
+  let notSent = 0;
+  const reasons = new Map<string, number>();
+  const because = (why: string) => reasons.set(why, (reasons.get(why) || 0) + 1);
   /** Stop, and say so: everyone can see it (the daily report, the page, Discord when that is on). */
   const stop = (why: string, hours: number, sure: boolean) => {
     st.lastError = why;
@@ -269,7 +276,17 @@ export async function pumpWhatsApp(tenantId = currentTenantId(), now = Date.now(
       if (sent >= PER_TICK || st.sent >= s.perDay) break;
       const rec = getRecord(d.rec.sourceId, d.rec.key);
       if (!rec || whatsappDue(rec, now, videoFits(leadProgramme(liveFields(rec)))).kind !== d.kind) continue;
-      const out = await sendTo(mc, rec, d.kind, s, fields, tenantId, now);
+      let out: Outcome;
+      try {
+        out = await sendTo(mc, rec, d.kind, s, fields, tenantId, now);
+      } catch (e) {
+        // Something about this one lead Thuso did not expect: they wait a day, and it never holds up everyone behind them.
+        setRecordField(rec.sourceId, rec.key, 'whatsapp_retry_at', new Date(now + DAY).toISOString());
+        out = { result: 'failed', detail: `Thuso could not send it: ${e instanceof Error ? e.message : String(e)}`.slice(0, 200) };
+      }
+      tried++;
+      if (out.result === 'skipped') { leftOut++; because(out.detail); }
+      if (out.result === 'failed' || out.result === 'account') { notSent++; because(out.detail); }
       if (out.result === 'sent') {
         sent++; st.sent++; st.fails = 0; st.unsure = 0; st.stuckOn = ''; st.lastError = '';
         noteFine('whatsapp', tenantId, now);
@@ -299,6 +316,8 @@ export async function pumpWhatsApp(tenantId = currentTenantId(), now = Date.now(
       }
     }
   } finally {
+    const top = [...reasons].sort((a, b) => b[1] - a[1])[0]?.[0];
+    st.last = { at: now, tried, sent, leftOut, notSent, ...(top ? { why: safeReason(top).slice(0, 160) } : {}) };
     waDoc.save(tenantId);
     busy.delete(tenantId);
   }
@@ -356,6 +375,7 @@ export function previewWhatsApp(tenantId = currentTenantId(), now = Date.now()) 
     sample: due.slice(0, 8).map((d) => ({ name: d.rec.name, kind: d.kind, why: d.why })),
     perDay: s.perDay, sentToday: st.day === today(now) ? st.sent : 0,
     on: s.on, live: s.live, hours: whatsappHours(now), pausedUntil: st.pausedUntil > now ? st.pausedUntil : 0, lastError: st.lastError,
+    last: st.last || null,
   };
 }
 

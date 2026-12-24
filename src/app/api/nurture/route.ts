@@ -8,7 +8,7 @@ import { currentTenantId } from '@/lib/auth/tenantContext';
 import { bootReady } from '@/lib/engine/automation';
 import { ensureDepartmentModel } from '@/lib/engine/departments';
 import { listAgentRuns } from '@/lib/engine/agentRuns';
-import { editRecord } from '@/lib/engine/agentTriggers';
+import { autopilotForKinds, editRecord } from '@/lib/engine/agentTriggers';
 import { sanitizeCondition } from '@/lib/engine/stepSchema';
 import { listCustomAgents } from '@/lib/engine/offices';
 import { getWorkflow } from '@/lib/engine/workflows';
@@ -479,7 +479,8 @@ export async function POST(req: Request) {
         }
         case 'whatsappPreview': {
           const { previewWhatsApp } = await import('@/lib/nurture/whatsapp');
-          return NextResponse.json({ ok: true, plan: previewWhatsApp() });
+          // They go out only while Admissions is on autopilot (the always-on pump): the page says so when it is not.
+          return NextResponse.json({ ok: true, plan: { ...previewWhatsApp(), autopilot: autopilotForKinds(['admissions']) } });
         }
         case 'whatsappTest': {
           const { testWhatsApp } = await import('@/lib/nurture/whatsapp');

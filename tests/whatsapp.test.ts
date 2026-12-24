@@ -377,3 +377,19 @@ test('in a chat that is already with Thuso, a day of quiet is enough', () => T(a
   assert.equal(await m.wa.pumpWhatsApp('default', NOW), 1);
   assert.deepEqual(sent.map((x) => x.id), [91]);
 }));
+
+test('a lead Thuso cannot handle never holds up the others; the page says what came of the last look', () => T(async () => {
+  await unpause();
+  const odd = lead(); const a = lead();
+  // ManyChat answered something Thuso did not expect for the first one in the queue.
+  contacts = [{ id: 81, first_name: 'Thandi', phone: odd.phone, tags: 'vip' as unknown as { name: string }[] }, { id: 82, first_name: 'Thandi', phone: a.phone }];
+  assert.equal(await m.wa.pumpWhatsApp('default', NOW), 1);
+  assert.ok(Date.parse(f(odd.key).whatsapp_retry_at) > NOW, 'they wait a day');
+  assert.ok(f(a.key).whatsapp_nudge_at, 'the one behind them still gets theirs');
+  const last = m.wa.previewWhatsApp('default', NOW).last!;
+  assert.deepEqual({ at: last.at, tried: last.tried, sent: last.sent, leftOut: last.leftOut, notSent: last.notSent }, { at: NOW, tried: 2, sent: 1, leftOut: 0, notSent: 1 });
+  assert.match(last.why || '', /could not send it/);
+  // Next time round nobody is due, and the page says that too.
+  assert.equal(await m.wa.pumpWhatsApp('default', NOW + 600_000), 0);
+  assert.equal(m.wa.previewWhatsApp('default', NOW + 600_000).last!.tried, 0);
+}));

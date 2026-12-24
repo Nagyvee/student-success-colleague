@@ -14,6 +14,24 @@ type Value = NonNullable<TenantIntegrations['whatsappFollowups']>;
 interface Plan {
   nudge: number; video: number; sample: { name: string; kind: 'nudge' | 'video'; why: string }[];
   perDay: number; sentToday: number; on: boolean; live: boolean; hours: boolean; pausedUntil: number; lastError: string;
+  /** Admissions on autopilot: WhatsApps go out only then. */
+  autopilot?: boolean;
+  /** The last time Thuso went through who is due. */
+  last?: { at: number; tried: number; sent: number; leftOut: number; notSent: number; why?: string } | null;
+}
+
+/** "11:40", or "23 Dec, 17:50" when it was not today. */
+function when(t: number): string {
+  const d = new Date(t);
+  const time = d.toLocaleTimeString('en-ZA', { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString('en-ZA', { day: 'numeric', month: 'short' })}, ${time}`;
+}
+
+/** What came of the last time Thuso went through the list. */
+function lastLook(l: NonNullable<Plan['last']>): string {
+  if (!l.tried) return `Thuso last went through the list at ${when(l.at)}: nobody was due then.`;
+  const parts = [`${l.sent} sent`, l.leftOut ? `${l.leftOut} left out` : '', l.notSent ? `${l.notSent} not sent` : ''].filter(Boolean).join(', ');
+  return `Thuso last went through the list at ${when(l.at)}: tried ${l.tried}, ${parts}.${l.why && l.sent < l.tried ? ` Most often: ${l.why}.` : ''}`;
 }
 
 /** What matters of the settings, to tell typed from saved. */
@@ -109,7 +127,8 @@ export default function WhatsAppCard({ value, saved, onChange, onSave, saving, r
           <div>
             <b>{plan.nudge}</b> due the quiz nudge and <b>{plan.video}</b> due their video, before ManyChat&apos;s own checks (in ManyChat, opted in, not chatting).
             Sent today: {plan.sentToday} of {plan.perDay}.
-            {!plan.on ? ' Switched off, so none go out.' : !plan.live ? ' Live Outreach is off or sending is paused.' : plan.pausedUntil ? ` Paused until ${new Date(plan.pausedUntil).toLocaleTimeString('en-ZA', { hour: '2-digit', minute: '2-digit' })}: ${plan.lastError}` : !plan.hours ? ' Outside sending hours now.' : ''}
+            {!plan.on ? ' Switched off, so none go out.' : !plan.live ? ' Live Outreach is off or sending is paused.' : plan.autopilot === false ? ' Admissions is not on autopilot (Settings → Autopilot), so none go out.' : plan.pausedUntil ? ` Paused until ${new Date(plan.pausedUntil).toLocaleTimeString('en-ZA', { hour: '2-digit', minute: '2-digit' })}: ${plan.lastError}` : !plan.hours ? ' Outside sending hours now.' : ''}
+            {plan.on && plan.last && <><br />{lastLook(plan.last)}</>}
             {plan.sample.length > 0 && <><br />{plan.sample.map((x) => `${x.name} (${x.kind === 'nudge' ? 'quiz' : 'video'})`).join(', ')}</>}
           </div>
         </div>
